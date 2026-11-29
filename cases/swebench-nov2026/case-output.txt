@@ -1,0 +1,122 @@
+== Reality Case Study: Live November 2026 SWE-bench Verified Cascade.
+   Source 1: arXiv:2611.31839v1 (published 2026-11-24), Table 11 (top 30 leaderboard submissions).
+             Also Table 5: 117/500 (23%) SWE-bench Verified and 258/731 (35%) SWE-bench Pro flagged.
+   Source 2: Live arXiv API query (2026-11-28), all 34 Nov 2026 papers citing 'SWE-bench Verified'.
+   orig  = swebench-original.tsv (sha256 7c4466259be2...)
+   spec  = swebench-spec-aligned.tsv (sha256 39cda884b70d...)
+   nov26 = nov2026-arxiv-swebench.tsv (sha256 30fa244145a5...)
+
+== 1. Adopt foundations and tag the three tables.
+$ ssh-keygen -Y sign -f testkey -n reality-foundation-1 f-orig.txt
+$ python3 reality.py adopt-foundation ledger f-orig.txt f-orig.txt.sig REALITY-TEST-KEY-NOT-PATSAK
+outcome=ADOPTED foundation=98aef4381dac133f63121b2ccfb22e1f6abf9d8a0bb38330b46f4cd99bd0ca74 adoption-line=1
+  (exit 9)
+  means: adopted foundation (f-orig.txt)
+$ ssh-keygen -Y sign -f testkey -n reality-foundation-1 f-spec.txt
+$ python3 reality.py adopt-foundation ledger f-spec.txt f-spec.txt.sig REALITY-TEST-KEY-NOT-PATSAK
+outcome=ADOPTED foundation=5452261343213cf83419f824648b9322eb9e1f8b1cb8cce785ceef93d7479560 adoption-line=2
+  (exit 9)
+  means: adopted foundation (f-spec.txt)
+$ ssh-keygen -Y sign -f testkey -n reality-foundation-1 f-nov26.txt
+$ python3 reality.py adopt-foundation ledger f-nov26.txt f-nov26.txt.sig REALITY-TEST-KEY-NOT-PATSAK
+outcome=ADOPTED foundation=82cdb1f39b3db26a14bd0ef8a77fe3530ba12b001bc1a3ff0ac896a8fbe7ae10 adoption-line=3
+  (exit 9)
+  means: adopted foundation (f-nov26.txt)
+$ ssh-keygen -Y sign -f testkey -n reality-foundation-1 t-orig.txt
+$ python3 reality.py tag ledger t-orig.txt t-orig.txt.sig REALITY-TEST-KEY-NOT-PATSAK
+outcome=ADOPTED foundation=98aef4381dac133f63121b2ccfb22e1f6abf9d8a0bb38330b46f4cd99bd0ca74 tag=9d226e9ecca1b98b9dac5b2d3b903bf2752a628a3805ba933441d658b28a8d2e adoption-line=4
+  (exit 9)
+  means: tagged swebench-original.tsv on its foundation
+$ ssh-keygen -Y sign -f testkey -n reality-foundation-1 t-spec.txt
+$ python3 reality.py tag ledger t-spec.txt t-spec.txt.sig REALITY-TEST-KEY-NOT-PATSAK
+outcome=ADOPTED foundation=5452261343213cf83419f824648b9322eb9e1f8b1cb8cce785ceef93d7479560 tag=dc97aa5a490aa05a2c76d21a8dd396a7d6c73b9003e1319da42b1bfbcfa3f9b8 adoption-line=5
+  (exit 9)
+  means: tagged swebench-spec-aligned.tsv on its foundation
+$ ssh-keygen -Y sign -f testkey -n reality-foundation-1 t-nov26.txt
+$ python3 reality.py tag ledger t-nov26.txt t-nov26.txt.sig REALITY-TEST-KEY-NOT-PATSAK
+outcome=ADOPTED foundation=82cdb1f39b3db26a14bd0ef8a77fe3530ba12b001bc1a3ff0ac896a8fbe7ae10 tag=58fd0e4023efca83aafc07f24b3dc6dedaed5cada5facf53be69ef796c836a90 adoption-line=6
+  (exit 9)
+  means: tagged nov2026-arxiv-swebench.tsv on its foundation
+
+== 2. Propose, adopt, and check claims under both frames + the live Nov 2026 arXiv cohort.
+$ python3 reality.py propose ledger q-orig-sub80.txt swebench-original.tsv
+outcome=PROPOSED measure=a6d00b8e551c24de45839fd2b4b20f88cf902c99a6b439d967047daf0ee01772
+  (exit 8)
+  means: proposed
+$ ssh-keygen -Y sign -f testkey -n reality-adopt-1 q-orig-sub80.txt
+$ python3 reality.py adopt ledger q-orig-sub80.txt q-orig-sub80.txt.sig REALITY-TEST-KEY-NOT-PATSAK swebench-original.tsv
+outcome=ADOPTED measure=a6d00b8e551c24de45839fd2b4b20f88cf902c99a6b439d967047daf0ee01772 adoption-line=8
+  (exit 9)
+  means: adopted
+$ python3 reality.py propose ledger q-spec-80.txt swebench-spec-aligned.tsv
+outcome=PROPOSED measure=3fd8e24a858a4600aef0e003e3490cc59f44c051a9f708352cd810ed124f9262
+  (exit 8)
+  means: proposed
+$ ssh-keygen -Y sign -f testkey -n reality-adopt-1 q-spec-80.txt
+$ python3 reality.py adopt ledger q-spec-80.txt q-spec-80.txt.sig REALITY-TEST-KEY-NOT-PATSAK swebench-spec-aligned.tsv
+outcome=ADOPTED measure=3fd8e24a858a4600aef0e003e3490cc59f44c051a9f708352cd810ed124f9262 adoption-line=10
+  (exit 9)
+  means: adopted
+$ python3 reality.py propose ledger q-nov26-unflagged.txt nov2026-arxiv-swebench.tsv
+outcome=PROPOSED measure=a224a8671e1ae5db08363f21df780f28b91ac57cdefec84df9c44f37d488107e
+  (exit 8)
+  means: proposed
+$ ssh-keygen -Y sign -f testkey -n reality-adopt-1 q-nov26-unflagged.txt
+$ python3 reality.py adopt ledger q-nov26-unflagged.txt q-nov26-unflagged.txt.sig REALITY-TEST-KEY-NOT-PATSAK nov2026-arxiv-swebench.tsv
+outcome=ADOPTED measure=a224a8671e1ae5db08363f21df780f28b91ac57cdefec84df9c44f37d488107e adoption-line=12
+  (exit 9)
+  means: adopted
+$ python3 reality.py propose ledger q-agree-80.txt swebench-original.tsv swebench-spec-aligned.tsv
+outcome=PROPOSED measure=c7550b8ee09f3c386bade7976629a2fd7399d7e68107ec6a151b0094a5224154
+  (exit 8)
+  means: proposed
+$ ssh-keygen -Y sign -f testkey -n reality-adopt-1 q-agree-80.txt
+$ python3 reality.py adopt ledger q-agree-80.txt q-agree-80.txt.sig REALITY-TEST-KEY-NOT-PATSAK swebench-original.tsv swebench-spec-aligned.tsv
+outcome=ADOPTED measure=c7550b8ee09f3c386bade7976629a2fd7399d7e68107ec6a151b0094a5224154 adoption-line=14
+  (exit 9)
+  means: adopted
+$ python3 reality.py check ledger q-orig-sub80.txt swebench-original.tsv
+outcome=HOLDS measure=a6d00b8e551c24de45839fd2b4b20f88cf902c99a6b439d967047daf0ee01772 adoption-line=8 matching-1=30 rows-1=30
+  (exit 0)
+  means: holds: under original SWE-bench Verified tests, 30/30 top submissions sit below 80% (max 396/500)
+$ python3 reality.py check ledger q-spec-80.txt swebench-spec-aligned.tsv
+outcome=HOLDS measure=3fd8e24a858a4600aef0e003e3490cc59f44c051a9f708352cd810ed124f9262 adoption-line=10 matching-1=27 rows-1=30
+  (exit 0)
+  means: holds: counting overspecified-test flips (Table 11), 27/30 top submissions clear 80% (>= 400/500)
+$ python3 reality.py check ledger q-nov26-unflagged.txt nov2026-arxiv-swebench.tsv
+outcome=HOLDS measure=a224a8671e1ae5db08363f21df780f28b91ac57cdefec84df9c44f37d488107e adoption-line=12 matching-1=29 rows-1=34
+  (exit 0)
+  means: holds: 29 of 34 November 2026 arXiv papers citing SWE-bench Verified flag no test/benchmark defect in their abstract
+$ python3 reality.py check ledger q-agree-80.txt swebench-original.tsv swebench-spec-aligned.tsv
+outcome=DOES-NOT-HOLD measure=c7550b8ee09f3c386bade7976629a2fd7399d7e68107ec6a151b0094a5224154 adoption-line=14 matching-1=0 rows-1=30 matching-2=27 rows-2=30
+  (exit 1)
+  means: do not agree: 0/30 clear 80% under original tests vs 27/30 under spec-aligned tests (and 28/30 ranks shift)
+
+== 3. Knock down swebench-verified-original-tests and cascade to live Nov 2026 arXiv papers.
+$ ssh-keygen -Y sign -f testkey -n reality-undermine-1 u-orig.txt
+$ python3 reality.py undermine ledger u-orig.txt u-orig.txt.sig REALITY-TEST-KEY-NOT-PATSAK q-agree-80.txt swebench-original.tsv swebench-spec-aligned.tsv
+outcome=UNDERMINED foundation=98aef4381dac133f63121b2ccfb22e1f6abf9d8a0bb38330b46f4cd99bd0ca74 side=1 measure=c7550b8ee09f3c386bade7976629a2fd7399d7e68107ec6a151b0094a5224154 matching-1=0 rows-1=30 matching-2=27 rows-2=30 undermine-line=19
+  (exit 11)
+  means: undermined: recounted live (0/30 vs 27/30); signer knocked down side 1 (swebench-verified-original-tests)
+$ python3 reality.py impact ledger 98aef4381dac133f63121b2ccfb22e1f6abf9d8a0bb38330b46f4cd99bd0ca74
+outcome=IMPACT foundation=98aef4381dac133f63121b2ccfb22e1f6abf9d8a0bb38330b46f4cd99bd0ca74 undermined=yes foundations=1 measures=3
+outcome=DEPENDS foundation=82cdb1f39b3db26a14bd0ef8a77fe3530ba12b001bc1a3ff0ac896a8fbe7ae10
+outcome=DEPENDS measure=a6d00b8e551c24de45839fd2b4b20f88cf902c99a6b439d967047daf0ee01772
+outcome=DEPENDS measure=a224a8671e1ae5db08363f21df780f28b91ac57cdefec84df9c44f37d488107e
+outcome=DEPENDS measure=c7550b8ee09f3c386bade7976629a2fd7399d7e68107ec6a151b0094a5224154
+  (exit 13)
+  means: impact: catches nov2026-arxiv-swebench-claims and all three dependent measures automatically
+$ python3 reality.py check ledger q-nov26-unflagged.txt nov2026-arxiv-swebench.tsv
+outcome=HOLDS-UNDERMINED measure=a224a8671e1ae5db08363f21df780f28b91ac57cdefec84df9c44f37d488107e adoption-line=12 matching-1=29 rows-1=34 undermined-foundation=98aef4381dac133f63121b2ccfb22e1f6abf9d8a0bb38330b46f4cd99bd0ca74 undermines=1
+  (exit 12)
+  means: 29/34 live November 2026 arXiv papers preserved intact, flagged HOLDS-UNDERMINED (exit 12)
+$ python3 reality.py check ledger q-orig-sub80.txt swebench-original.tsv
+outcome=HOLDS-UNDERMINED measure=a6d00b8e551c24de45839fd2b4b20f88cf902c99a6b439d967047daf0ee01772 adoption-line=8 matching-1=30 rows-1=30 undermined-foundation=98aef4381dac133f63121b2ccfb22e1f6abf9d8a0bb38330b46f4cd99bd0ca74 undermines=1
+  (exit 12)
+  means: original sub-80% ceiling claim (30/30) preserved intact, flagged HOLDS-UNDERMINED (exit 12)
+$ python3 reality.py check ledger q-spec-80.txt swebench-spec-aligned.tsv
+outcome=HOLDS measure=3fd8e24a858a4600aef0e003e3490cc59f44c051a9f708352cd810ed124f9262 adoption-line=10 matching-1=27 rows-1=30
+  (exit 0)
+  means: spec-aligned side was not knocked down, so it remains HOLDS (exit 0)
+
+Done. Working folder: /var/folders/3k/rzvbrmys4c52ldqyq2975l140000gn/T/reality-swebench-nov2026.mponn5t9
