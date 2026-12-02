@@ -1,5 +1,7 @@
 # Reality
 
+v2 is out in [v2/](v2/), separate from v1 below. Instead of only recounting two disagreeing tables with a human key holder choosing which one falls, v2 adds `undermine-transform` and checks mathematical transforms directly against the raw bytes (see [v2/README.md](v2/README.md) and [v2/SPEC.md](v2/SPEC.md); 63 v1 tests + 69 v2 tests passing, 0 demo mismatches).
+
 Reality (https://github.com/patsak127/Reality) is a 691-line checker language, serving as the foundation to a future solution to several epistemic problems that hold humanity back. It doesn't accept plain English, instead using the floor we have, bytes. A foundation cannot be thrown out on opinion. The checker needs a conflict between two frames on real data. When it knocks down a foundation, Reality finds everything built on it. The old measurements aren't deleted, but merely marked as undermined (HOLDS-UNDERMINED). reality.py doesn't output English, every answer / failure mode comes from a fixed output language and Reality is silent by default.
 
 The repo has two demos with no mismatches. Demo 1 uses NASA/JPL data, which knocks down the Earth foundation when comparing Mars seen from Earth vs. the Sun. It marks Jupiter's Earth observation as undermined, without checking Jupiter seen from the Sun. Demo 2 uses data from Apple's ICLR 2025 GSM-Symbolic paper. It knocks down the static GSM8K foundation and flags a claim about open-weights models built on it. Out of 25 models, 12 clear 80% on standard GSM8K. When an irrelevant sentence is added, 0 out of 25 clear.
@@ -118,6 +120,10 @@ Data floor. Reality only checks the exact bytes given. `convert.py` and `SOURCES
 `ONE-PAGER.md`, `CUE.md` — short overview and live talk track.
 
 `source/`, `tables/`, `convert.py`, `SOURCES.md` — raw primary sources, deterministic conversion script, and SHA-256 checksums.
+
+`v2/` — standalone Reality v2 (byte-verified transforms, Rules `F11`–`F12`, 69 tests, 5-domain CLI demo).
+
+`cases/swebench-nov2026/` — standalone Nov 2026 SWE-bench Verified case study (`arXiv:2611.31839v1`).
 
 `LICENSE` — Apache License 2.0.
 
