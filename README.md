@@ -1,6 +1,6 @@
 # Reality
 
-v2 is out in [v2/](v2/), separate from v1. Instead of only recounting two disagreeing tables with a human key holder choosing which one falls, v2 adds `undermine-transform` and checks mathematical transforms directly against the raw bytes (see [v2/README.md](v2/README.md) and [v2/SPEC.md](v2/SPEC.md); 63 v1 tests + 69 v2 tests passing, 0 demo mismatches).
+v2 is out in [v2/](v2/), separate from v1. Instead of a key holder choosing which of the two recounted disagreeing tables falls, v2 adds `undermine-transform` and takes that liability out of the picture by checking transforms directly against bytes (see [v2/README.md](v2/README.md) and [v2/SPEC.md](v2/SPEC.md); 63 v1 tests + 69 v2 tests pass).
 
 Reality (https://github.com/patsak127/Reality) is a 691-line checker language, serving as the foundation to a future solution to several epistemic problems that hold humanity back. It doesn't accept plain English, instead using the floor we have, bytes. A foundation cannot be thrown out on opinion. The checker needs a conflict between two frames on real data. When it knocks down a foundation, Reality finds everything built on it. The old measurements aren't deleted, but merely marked as undermined (HOLDS-UNDERMINED). reality.py doesn't output English, every answer / failure mode comes from a fixed output language and Reality is silent by default.
 
