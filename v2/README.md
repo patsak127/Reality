@@ -10,4 +10,9 @@ How to run it:
     python3 -m unittest discover -s v2 -t v2
     python3 -m unittest test_reality
 
+Real-data cases (UCI Iris neural-network gauge + 2026 SWE-bench Verified 500-issue audit):
+
+    python3 v2/cases/real-nn-gauge/run_case.py
+    python3 v2/cases/swebench-2026-dist/run_case.py
+
 See v2/SPEC.md for the wire formats, exit codes (0-18), and limits.
