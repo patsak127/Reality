@@ -91,7 +91,7 @@ Acyclic foundation graphs (`rests-on` 0–3 earlier foundations in ascending has
 
 ---
 
-## Honest limits
+## limits
 
 Closed does not mean true. "Closed" means every recorded question is well-formed and can be asked of its named bytes; whether it is a good question is not decided here.
 
@@ -109,22 +109,22 @@ Data floor. Reality only checks the exact bytes given. `convert.py` and `SOURCES
 
 ## Files
 
-`reality.py` — the 691-line engine.
+`reality.py` the engine.
 
-`test_reality.py` — 63-test `unittest` suite.
+`test_reality.py` test suite.
 
-`run_demo.py`, `run-demo.sh`, `demo-output.txt` — runnable two-case demo and saved output.
+`run_demo.py`, `run-demo.sh`, `demo-output.txt` two-case demo
 
-`SPEC.md` — full technical specification and design limits.
+`SPEC.md` technical specification and limits
 
-`ONE-PAGER.md`, `CUE.md` — short overview and live talk track.
+`ONE-PAGER.md`, `CUE.md` short overview and live talk track
 
-`source/`, `tables/`, `convert.py`, `SOURCES.md` — raw primary sources, deterministic conversion script, and SHA-256 checksums.
+`source/`, `tables/`, `convert.py`, `SOURCES.md` primary sources, deterministic conversion script, and SHA-256 checksums.
 
-`v2/` — standalone Reality v2 (byte-verified transforms, Rules `F11`–`F12`, 69 tests, 5-domain CLI demo).
+`v2/` standalone Reality v2 (byte-verified transforms, Rules `F11`–`F12`, 69 tests, 5-domain CLI demo).
 
-`cases/swebench-nov2026/` — standalone Nov 2026 SWE-bench Verified case study (`arXiv:2611.31839v1`).
+`cases/swebench-nov2026/` Nov 2026 SWE-bench Verified case study (`arXiv:2611.31839v1`).
 
-`LICENSE` — Apache License 2.0.
+`LICENSE` Apache License 2.0.
 
 Contact: `patsak127` (`patsak127@users.noreply.github.com`)
