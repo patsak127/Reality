@@ -1,6 +1,6 @@
 Reality v2: Frame-Transform-Invariant Checker and Custody Ledger
 
-Reality v2 (`v2/reality_v2.py`, 1,949 lines) is a standalone closed-vocabulary
+Reality v2 (`v2/reality_v2.py`, 1,999 lines) is a standalone closed-vocabulary
 checker (v1 files archived under tag `v1-archive`; the 8 data tables v2
 uses live under `v2/tables/`). It keeps the v1 rule numbers F1 to F10 for
 measures, foundations, tags, and witness undermines, and enforces Rules F11
@@ -48,8 +48,10 @@ closed conditions, refusal rules, and trust boundaries of Reality v2.
   `condition=hash-chain-broken`. Forged signatures fail closed with
   `condition=signature-unverified`. Unknown record kinds fail closed with
   `condition=log-line-not-a-record`. Blob writes are atomic
-  (temp file in the target directory + `os.replace`); `record()` takes an
-  exclusive `fcntl` lock.
+  (temp file in the target directory + `os.replace`). Mutating commands
+  (`propose`, `adopt`, `check`, `adopt-foundation`, `tag`, `undermine`,
+  `undermine-transform`, `adopt-shift`) hold an exclusive `fcntl` lock
+  across the entire read-replay-validate-write critical section.
 - Explicit SSH namespace pinning:
   `ledger/adopters` must explicitly pin every active key line with a single
   quoted `namespaces="..."` option containing only non-empty unique entries from the
@@ -170,8 +172,9 @@ is never parsed and input text is never echoed in output.
 Constraints:
 - `source-foundation != target-foundation` (else F11 `same-foundation`, line 4).
 - `source-table != target-table` (else F11 `same-table`, line 6).
-- `epsilon` may declare distinct source and target tolerances for
-  scale-changing shifts (`dist-log`, `dist-affine`).
+- Transform-proof `epsilon` must use one shared tolerance (`eps_src == eps_tgt`);
+  mismatched proof-mode epsilons are refused (`bad-epsilon`, line 7). Distinct
+  source/target tolerances remain valid on shift-edge adoption.
 - In `undermine-transform`, `source-table` must be tagged on
   `source-foundation` and not transitively under `target-foundation`;
   `target-table` must be tagged on `target-foundation` and not transitively
@@ -213,11 +216,13 @@ shift edges.
     [alpha <float in (0, 0.5)>]
 
 Permissionless. Replays the verified ledger fail-closed and evaluates `probe`
-across every frame reachable from `foundation`. A previously demoted claim
-returns `VALID-LOCAL-ONLY` (exit 19). When the optional `alpha` line is
-present, `dist-stat-beats` and `dist-paired-beats` use that query `alpha`.
-When it is omitted, those probes fall back to the frame `alpha` recorded by
-the adopted shift.
+across every frame reachable from `foundation`. If the queried foundation is
+in `graph.undermined`, `check-probe` returns `UNDERMINED` (exit 11). A
+previously demoted claim returns `VALID-LOCAL-ONLY` (exit 19); demotion is
+keyed by the canonical parsed probe, plus the effective `alpha` for
+`dist-stat-beats` / `dist-paired-beats`. When the optional `alpha` line is
+present, those probes use that query `alpha`. When it is omitted, they fall
+back to the frame `alpha` recorded by the adopted shift.
 
 3.4 Model Comparison (Rule F12, 6 to 33 lines)
 
@@ -350,7 +355,7 @@ Dedicated OpenSSH signing namespaces:
 
 6. Trusted surface and line counts
 
-- `v2/reality_v2.py`: 1,949 lines
+- `v2/reality_v2.py`: 1,999 lines
 - `v2/kernel.py`: 508 lines
 - `v2/frames.py`: 549 lines
 - `v2/domain_agent_observer.py`: 535 lines

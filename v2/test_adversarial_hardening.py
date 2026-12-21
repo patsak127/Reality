@@ -678,6 +678,233 @@ class AdversarialHardeningTest(unittest.TestCase):
         self.assertEqual(rc_rehash, 13, out_rehash)
         self.assertNotIn("hash-chain-broken", out_rehash)
 
+    def test_concurrent_adopt_shift_does_not_brick_ledger(self) -> None:
+        lin = "entity\tsample\n" + "\n".join(f"A\t{10 + i}\nB\t{5 + i}" for i in range(8)) + "\n"
+        logt = "entity\tsample\n" + "\n".join(
+            f"A\t{math.log(10 + i):.17g}\nB\t{math.log(5 + i):.17g}" for i in range(8)
+        ) + "\n"
+        _write(self.work / "lin.tsv", lin)
+        _write(self.work / "log.tsv", logt)
+        hl, hg = _sha256(self.work / "lin.tsv"), _sha256(self.work / "log.tsv")
+        fl = self._adopt_foundation("f-lin.txt", "reality 1\nfoundation race-lin\n")
+        fg = self._adopt_foundation("f-log.txt", "reality 1\nfoundation race-log\n")
+        self._tag("t-lin.txt", hl, fl)
+        self._tag("t-log.txt", hg, fg)
+        _write(self.work / "s-race.txt",
+               "reality 2\nshift-edge\n"
+               f"source-foundation sha256 {fl}\n"
+               f"target-foundation sha256 {fg}\n"
+               f"source-table sha256 {hl}\n"
+               f"target-table sha256 {hg}\n"
+               "epsilon 1e-6\n"
+               "shift dist-log inverse dist-exp\n")
+        sig = self.sign("s-race.txt", "reality-shift-1")
+        procs = [
+            subprocess.Popen(
+                [sys.executable, str(V2), "adopt-shift", "ledger", "s-race.txt", sig, KEY_SHIFT, "lin.tsv", "log.tsv"],
+                cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            for _ in range(2)
+        ]
+        results = []
+        for proc in procs:
+            out, _ = proc.communicate()
+            results.append((proc.returncode, out.decode("ascii", "replace")))
+        self.assertEqual(sum(1 for rc, _ in results if rc == 9), 1, results)
+        self.assertEqual(sum(1 for rc, _ in results if rc != 9), 1, results)
+        _write(self.work / "pq-race.txt",
+               f"reality 2\nprobe-query\nfoundation sha256 {fl}\nprobe dist-median-beats A B\n")
+        rc_p, out_p = self.run_v2("check-probe", "ledger", "pq-race.txt")
+        self.assertEqual(rc_p, 16, out_p)
+        rc_i, out_i = self.run_v2("impact", "ledger", fl)
+        self.assertEqual(rc_i, 13, out_i)
+        kinds = [json.loads(ln)["kind"] for ln in self._log_lines()]
+        self.assertEqual(kinds.count("shift-adoption"), 1)
+
+    def test_v1_undermine_surfaces_in_check_probe(self) -> None:
+        lin = "entity\tsample\n" + "\n".join(f"A\t{10 + i}\nB\t{5 + i}" for i in range(8)) + "\n"
+        logt = "entity\tsample\n" + "\n".join(
+            f"A\t{math.log(10 + i):.17g}\nB\t{math.log(5 + i):.17g}" for i in range(8)
+        ) + "\n"
+        _write(self.work / "lin.tsv", lin)
+        _write(self.work / "log.tsv", logt)
+        hl, hg = _sha256(self.work / "lin.tsv"), _sha256(self.work / "log.tsv")
+        fl = self._adopt_foundation("f-lin.txt", "reality 1\nfoundation under-lin\n")
+        fg = self._adopt_foundation("f-log.txt", "reality 1\nfoundation under-log\n")
+        fo = self._adopt_foundation("f-oth.txt", "reality 1\nfoundation under-other\n")
+        self._tag("t-lin.txt", hl, fl)
+        self._tag("t-log.txt", hg, fg)
+        _write(self.work / "s-u.txt",
+               "reality 2\nshift-edge\n"
+               f"source-foundation sha256 {fl}\n"
+               f"target-foundation sha256 {fg}\n"
+               f"source-table sha256 {hl}\n"
+               f"target-table sha256 {hg}\n"
+               "epsilon 1e-6\n"
+               "shift dist-log inverse dist-exp\n")
+        self.assertEqual(self.run_v2("adopt-shift", "ledger", "s-u.txt",
+                                     self.sign("s-u.txt", "reality-shift-1"), KEY_SHIFT, "lin.tsv", "log.tsv")[0], 9)
+        _write(self.work / "pq-u.txt",
+               f"reality 2\nprobe-query\nfoundation sha256 {fl}\nprobe dist-median-beats A B\n")
+        self.assertEqual(self.run_v2("check-probe", "ledger", "pq-u.txt")[0], 16)
+        _write(self.work / "w1.tsv", "id\tc\n1\tx\n")
+        _write(self.work / "w2.tsv", "id\tc\n2\ty\n")
+        h1, h2 = _sha256(self.work / "w1.tsv"), _sha256(self.work / "w2.tsv")
+        self._tag("tw1.txt", h1, fl)
+        self._tag("tw2.txt", h2, fo)
+        w = f"reality 1\nquestion share-agrees\ntable sha256 {h1}\ntable sha256 {h2}\npredicate column-equals c x\n"
+        _write(self.work / "w.txt", w)
+        self.assertEqual(self.run_v2("propose", "ledger", "w.txt", "w1.tsv", "w2.tsv")[0], 8)
+        self.assertEqual(self.run_v2("adopt", "ledger", "w.txt", self.sign("w.txt", "reality-adopt-1"),
+                                     KEY_ADOPT, "w1.tsv", "w2.tsv")[0], 9)
+        _write(self.work / "u.txt",
+               f"reality 1\nundermine\nfoundation sha256 {fl}\nwitness sha256 {_sha256(self.work / 'w.txt')}\n")
+        rc_u, out_u = self.run_v2("undermine", "ledger", "u.txt",
+                                  self.sign("u.txt", "reality-undermine-1"), KEY_UNDERMINE, "w.txt", "w1.tsv", "w2.tsv")
+        self.assertEqual(rc_u, 11, out_u)
+        rc_p, out_p = self.run_v2("check-probe", "ledger", "pq-u.txt")
+        self.assertEqual(rc_p, 11, out_p)
+        self.assertIn("outcome=UNDERMINED", out_p)
+        self.assertNotIn("INVARIANT-UNDER", out_p)
+
+    def test_demotion_keys_canonical_probe_and_alpha(self) -> None:
+        a = (3.509979081590607, 3.27242617038852, 4.681185852994114, 4.352627101274035, 1.3182009132941344, 1.6335013291342775, 2.7963964082191146, 2.2180696431928077, 2.769607126777328, 3.1347695050007363, 0.3698389380275673, 2.9673422953379522, 4.9388427621135325, 1.1092426264305943, 3.867317979867029, 1.6945847726533954, 3.6134461384778076, 4.769034715649796, 0.38325127547010673, 1.5332417970080947, 4.591900774291075, 0.6042586646915573, 3.9786512492475454, 0.4806413653487205, 1.1597304578992629, 4.270190706456612, 2.5610634106999277, 4.2968446850265405, 1.4859976861392767, 2.6698315260153893, 3.4821770390042377, 4.782397250525989, 3.351441220306912, 3.4319642419099576, 1.0903087105569726, 1.2658584429738966, 0.5728097415128145, 3.898899216108011, 1.2773401040215417, 1.1710814706212906, 0.7021562391951917, 2.5686697678958885, 4.932211038264623, 4.956489969727264, 0.5765639686353602, 2.5422337330391955, 0.9091389987760645, 0.8763792393772865, 3.0053050078101777, 0.6775933537117338, 2.5057722614950606, 2.0744778850374566, 0.6672311699293727, 4.992756516420368, 2.599364069120099, 4.901245900832063, 1.9201101806615268, 3.721053258855797, 3.978128591536947, 2.4335503387892126)
+        b = (3.210742072918916, 2.6839398386237407, 4.154365271997623, 3.8304815531413787, 0.5017421948930378, 1.3113224266621033, 2.4837783697839853, 1.5682218726851154, 2.430605315450734, 2.4582009057232583, 0.05, 2.093825573086111, 4.124725691553444, 0.48823511534119923, 3.327430273560393, 1.1496616590499462, 2.9829959304426534, 4.1599278976192995, 0.05, 1.2228551001270946, 3.798656084418453, 0.20726512357586785, 3.5121012647520464, 0.05, 0.3628901753805269, 3.52012613700164, 2.014687500524759, 3.46968278588973, 0.9438739422958279, 1.9604778525906366, 3.1767668901022557, 4.460549905760759, 2.6746401194257294, 2.7145945121873813, 0.2946202757711534, 0.5985705959673325, 0.05, 3.2235900467477268, 0.940830665870465, 0.8689234336026765, 0.05, 1.726146497129227, 4.293857396498048, 4.391097033163431, 0.05, 2.0161099524827244, 0.617381275741615, 0.07082062051985497, 2.115586638966583, 0.14348601532892213, 2.111986735062719, 1.552500892092055, 0.28301481696672676, 4.467832812495638, 1.7881531134524267, 4.398450386240514, 1.3056541922050082, 3.4109285086025714, 3.4547661662168685, 1.7731934391875144)
+        lin = [("A", v) for v in a] + [("B", v) for v in b]
+        log = [(k, math.log(v)) for k, v in lin]
+        _write(self.work / "lin.tsv", "entity\tsample\n" + "\n".join(f"{k}\t{v:.17g}" for k, v in lin) + "\n")
+        _write(self.work / "log.tsv", "entity\tsample\n" + "\n".join(f"{k}\t{v:.17g}" for k, v in log) + "\n")
+        hl, hg = _sha256(self.work / "lin.tsv"), _sha256(self.work / "log.tsv")
+        fl = self._adopt_foundation("f-lin.txt", "reality 1\nfoundation alpha-lin\n")
+        fg = self._adopt_foundation("f-log.txt", "reality 1\nfoundation alpha-log\n")
+        self._tag("t-lin.txt", hl, fl)
+        self._tag("t-log.txt", hg, fg)
+        _write(self.work / "s-alpha.txt",
+               "reality 2\nshift-edge\n"
+               f"source-foundation sha256 {fl}\n"
+               f"target-foundation sha256 {fg}\n"
+               f"source-table sha256 {hl}\n"
+               f"target-table sha256 {hg}\n"
+               "epsilon 1e-6\n"
+               "shift dist-log inverse dist-exp\n")
+        self.assertEqual(self.run_v2("adopt-shift", "ledger", "s-alpha.txt",
+                                     self.sign("s-alpha.txt", "reality-shift-1"), KEY_SHIFT, "lin.tsv", "log.tsv")[0], 9)
+        proof = (
+            "reality 2\ntransform-proof\n"
+            f"source-foundation sha256 {fl}\n"
+            f"target-foundation sha256 {fg}\n"
+            f"source-table sha256 {hl}\n"
+            f"target-table sha256 {hg}\n"
+            "epsilon 1e-6\n"
+            "shift dist-log inverse dist-exp\n"
+            "probe dist-stat-beats A B\n"
+            "alpha 0.01\n"
+        )
+        _write(self.work / "p-alpha01.txt", proof)
+        rc_d, out_d = self.run_v2("undermine-transform", "ledger", "p-alpha01.txt",
+                                  self.sign("p-alpha01.txt", "reality-transform-1"), KEY_TRANSFORM, "lin.tsv", "log.tsv")
+        self.assertEqual(rc_d, 19, out_d)
+        _write(self.work / "pq01.txt",
+               f"reality 2\nprobe-query\nfoundation sha256 {fl}\nprobe dist-stat-beats A B\nalpha 0.01\n")
+        _write(self.work / "pq05.txt",
+               f"reality 2\nprobe-query\nfoundation sha256 {fl}\nprobe dist-stat-beats A B\nalpha 0.05\n")
+        rc01, out01 = self.run_v2("check-probe", "ledger", "pq01.txt")
+        rc05, out05 = self.run_v2("check-probe", "ledger", "pq05.txt")
+        self.assertEqual(rc01, 19, out01)
+        self.assertIn("outcome=VALID-LOCAL-ONLY", out01)
+        self.assertEqual(rc05, 16, out05)
+        self.assertIn("outcome=INVARIANT-UNDER", out05)
+
+        _write(self.work / "exs.tsv", "x\n-0.5\n-0.2\n")
+        _write(self.work / "ext.tsv", "x\n0.5\n0.8\n")
+        hs, ht = _sha256(self.work / "exs.tsv"), _sha256(self.work / "ext.tsv")
+        fes = self._adopt_foundation("fes.txt", "reality 1\nfoundation expr-s\n")
+        fet = self._adopt_foundation("fet.txt", "reality 1\nfoundation expr-t\n")
+        self._tag("tes.txt", hs, fes)
+        self._tag("tet.txt", ht, fet)
+        _write(self.work / "s-ex.txt",
+               "reality 2\nshift-edge\n"
+               f"source-foundation sha256 {fes}\n"
+               f"target-foundation sha256 {fet}\n"
+               f"source-table sha256 {hs}\n"
+               f"target-table sha256 {ht}\n"
+               "epsilon 1e-9\n"
+               "shift expr-map x=add(x,1) inverse x=add(x,-1)\n")
+        self.assertEqual(self.run_v2("adopt-shift", "ledger", "s-ex.txt",
+                                     self.sign("s-ex.txt", "reality-shift-1"), KEY_SHIFT, "exs.tsv", "ext.tsv")[0], 9)
+        _write(self.work / "p-ex.txt",
+               "reality 2\ntransform-proof\n"
+               f"source-foundation sha256 {fes}\n"
+               f"target-foundation sha256 {fet}\n"
+               f"source-table sha256 {hs}\n"
+               f"target-table sha256 {ht}\n"
+               "epsilon 1e-9\n"
+               "shift expr-map x=add(x,1) inverse x=add(x,-1)\n"
+               "probe expr all_le 0 x\n")
+        rc_e, out_e = self.run_v2("undermine-transform", "ledger", "p-ex.txt",
+                                  self.sign("p-ex.txt", "reality-transform-1"), KEY_TRANSFORM, "exs.tsv", "ext.tsv")
+        self.assertEqual(rc_e, 19, out_e)
+        _write(self.work / "pq0.txt", f"reality 2\nprobe-query\nfoundation sha256 {fes}\nprobe expr all_le 0 x\n")
+        _write(self.work / "pq00.txt", f"reality 2\nprobe-query\nfoundation sha256 {fes}\nprobe expr all_le 0.0 x\n")
+        rc0, out0 = self.run_v2("check-probe", "ledger", "pq0.txt")
+        rc00, out00 = self.run_v2("check-probe", "ledger", "pq00.txt")
+        self.assertEqual(rc0, 19, out0)
+        self.assertEqual(rc00, 19, out00)
+
+    def test_asymmetric_epsilon_cannot_manufacture_frame_artifact(self) -> None:
+        a = (1.02, 1.03, 1.04, 1.05)
+        b = (0.99, 1.00, 1.01, 1.015)
+        _write(self.work / "lin.tsv",
+               "entity\tsample\n" + "\n".join([f"A\t{v}" for v in a] + [f"B\t{v}" for v in b]) + "\n")
+        _write(self.work / "log.tsv",
+               "entity\tsample\n" + "\n".join(
+                   [f"A\t{math.log(v):.17g}" for v in a] + [f"B\t{math.log(v):.17g}" for v in b]
+               ) + "\n")
+        hl, hg = _sha256(self.work / "lin.tsv"), _sha256(self.work / "log.tsv")
+        fa, fb = "a" * 64, "b" * 64
+        _write(self.work / "p-med-sym.txt",
+               "reality 2\ntransform-proof\n"
+               f"source-foundation sha256 {fa}\n"
+               f"target-foundation sha256 {fb}\n"
+               f"source-table sha256 {hl}\n"
+               f"target-table sha256 {hg}\n"
+               "epsilon 0.005\n"
+               "shift dist-log inverse dist-exp\n"
+               "probe dist-median-beats A B\n")
+        rc_sym, out_sym = self.run_v2("verify-proof", "p-med-sym.txt", "lin.tsv", "log.tsv")
+        self.assertEqual(rc_sym, 3, out_sym)
+        self.assertIn("condition=probe-is-invariant", out_sym)
+        _write(self.work / "p-med-asym.txt",
+               "reality 2\ntransform-proof\n"
+               f"source-foundation sha256 {fa}\n"
+               f"target-foundation sha256 {fb}\n"
+               f"source-table sha256 {hl}\n"
+               f"target-table sha256 {hg}\n"
+               "epsilon 0.005 0.05\n"
+               "shift dist-log inverse dist-exp\n"
+               "probe dist-median-beats A B\n")
+        rc_med, out_med = self.run_v2("verify-proof", "p-med-asym.txt", "lin.tsv", "log.tsv")
+        self.assertNotEqual(rc_med, 14, out_med)
+        self.assertEqual(rc_med, 3, out_med)
+        self.assertIn("condition=bad-epsilon", out_med)
+
+        _write(self.work / "e1.tsv", "entity\tscore\nWin\t10\nLose\t9\nX\t1\n")
+        _write(self.work / "e2.tsv", "entity\tscore\nWin\t10\nLose\t9\nX\t2\n")
+        he1, he2 = _sha256(self.work / "e1.tsv"), _sha256(self.work / "e2.tsv")
+        _write(self.work / "p-mb-asym.txt",
+               "reality 2\ntransform-proof\n"
+               f"source-foundation sha256 {fa}\n"
+               f"target-foundation sha256 {fb}\n"
+               f"source-table sha256 {he1}\n"
+               f"target-table sha256 {he2}\n"
+               "epsilon 0.5 100.0\n"
+               "shift equivalence-span discards-source x discards-target y\n"
+               "probe model-beats Win Lose\n")
+        rc_mb, out_mb = self.run_v2("verify-proof", "p-mb-asym.txt", "e1.tsv", "e2.tsv")
+        self.assertNotEqual(rc_mb, 14, out_mb)
+        self.assertEqual(rc_mb, 3, out_mb)
+        self.assertIn("condition=bad-epsilon", out_mb)
+
     def test_atan2_origin_is_guarded(self) -> None:
         fr = F.Frame("K", "kinematic", ("Mars",), ("unit", "unit/t"), 1e-9)
         rd = F.Reading(fr, (0.0, 1.0), {"Mars": ((0.0, 0.0, 0.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0, 0.0, 0.0))})

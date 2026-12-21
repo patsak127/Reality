@@ -946,6 +946,8 @@ def _run_frames_proof(
     boolean probes). Claim-level demotion (`undermine-transform`) uses the same empirical check
     for every morphism; whole-foundation undermining is not performed here.
     """
+    if p.epsilon != p.epsilon_target:
+        raise Refusal(outcome="REFUSED", rule="F11", condition="bad-epsilon", line=7, proof=pid)
     try:
         if p.morphism_kind == "physics_shift":
             eng: object = F.FrameEngine()
@@ -1094,9 +1096,21 @@ def _entry_hash(entry: dict) -> str:
     return hashlib.sha256(_canonical_entry_bytes(entry)).hexdigest()
 
 
+_LEDGER_LOCKS: dict[str, list[int]] = {}
+
+
 @contextmanager
 def _ledger_lock(ledger: Path) -> Iterator[None]:
     ledger.mkdir(parents=True, exist_ok=True)
+    key = str(ledger.resolve())
+    held = _LEDGER_LOCKS.get(key)
+    if held is not None:
+        held[1] += 1
+        try:
+            yield
+        finally:
+            held[1] -= 1
+        return
     lock_path = ledger / ".lock"
     try:
         fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
@@ -1104,12 +1118,23 @@ def _ledger_lock(ledger: Path) -> Iterator[None]:
         raise NotRun(outcome="NOT-RUN", condition="log-not-written")
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        _LEDGER_LOCKS[key] = [fd, 1]
         yield
     finally:
+        _LEDGER_LOCKS.pop(key, None)
         try:
             fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
+
+
+def _ledger_mutating(fn):
+    def wrapped(ledger: Path, *args, **kwargs):
+        with _ledger_lock(ledger):
+            return fn(ledger, *args, **kwargs)
+    wrapped.__name__ = fn.__name__
+    wrapped.__doc__ = fn.__doc__
+    return wrapped
 
 
 def entries(ledger: Path) -> list[dict]:
@@ -1257,6 +1282,7 @@ def _formed(text: str) -> bool:
 
 
 @_guard
+@_ledger_mutating
 def propose(ledger: Path, raw: bytes, *tables: Path) -> str:
     m = form(raw)
     ask(m, tables)
@@ -1266,6 +1292,7 @@ def propose(ledger: Path, raw: bytes, *tables: Path) -> str:
 
 
 @_guard
+@_ledger_mutating
 def adopt(ledger: Path, raw: bytes, adopter: str, signature: str, *tables: Path) -> str:
     m = form(raw)
     ask(m, tables)
@@ -1331,6 +1358,7 @@ def _verdict(ledger: Path, m: Measure, tables: tuple[Path, ...]):
 
 
 @_guard
+@_ledger_mutating
 def _check(ledger: Path, raw: bytes, *tables: Path) -> tuple[str, str | None]:
     m = form(raw)
     mid = ident(m.text)
@@ -1352,7 +1380,7 @@ class Graph(NamedTuple):
     parents: dict[str, tuple[str, ...]]
     tags: dict[str, list[str]]
     undermined: dict[str, int]
-    demoted: dict[tuple[str, str], int]
+    demoted: dict[tuple[object, ...], int]
 
     def above(self, start: set[str]) -> set[str]:
         found, todo = set(), list(start)
@@ -1512,7 +1540,7 @@ def _replay_ledger(ledger: Path, log) -> tuple[Graph, dict[str, object], dict[st
                 _run_frames_proof(p, src_bytes, tgt_bytes, ident(p.text))
             except (Refusal, F.Refusal, UnicodeError):
                 raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-            graph.demoted.setdefault((p.source_foundation, p.probe_line), number)
+            graph.demoted.setdefault(_demoted_key(p.source_foundation, p.probe, p.alpha), number)
         elif kind == "shift-adoption":
             try:
                 edge = parse_shift_edge(e["shift"].encode())
@@ -1536,6 +1564,7 @@ def _graph(ledger: Path, log) -> Graph:
 
 
 @_guard
+@_ledger_mutating
 def adopt_foundation(ledger: Path, raw: bytes, adopter: str, signature: str) -> str:
     f = parse_foundation(raw)
     fid = ident(f.text)
@@ -1551,6 +1580,7 @@ def adopt_foundation(ledger: Path, raw: bytes, adopter: str, signature: str) -> 
 
 
 @_guard
+@_ledger_mutating
 def tag(ledger: Path, raw: bytes, adopter: str, signature: str) -> str:
     t = parse_tag(raw)
     if t.foundation not in _graph(ledger, _records(ledger)).parents:
@@ -1564,6 +1594,7 @@ def tag(ledger: Path, raw: bytes, adopter: str, signature: str) -> str:
 
 
 @_guard
+@_ledger_mutating
 def undermine(ledger: Path, raw: bytes, adopter: str, signature: str, witness: bytes, *tables: Path) -> str:
     u = parse_undermine(raw)
     w = form(witness)
@@ -1602,6 +1633,7 @@ def undermine(ledger: Path, raw: bytes, adopter: str, signature: str, witness: b
 
 
 @_guard
+@_ledger_mutating
 def undermine_transform(
     ledger: Path, raw_proof: bytes, adopter: str, signature: str, src_path: Path, tgt_path: Path
 ) -> str:
@@ -1693,6 +1725,7 @@ def _add_shift_edge_to_engines(
 
 
 @_guard
+@_ledger_mutating
 def adopt_shift(
     ledger: Path, raw_shift: bytes, adopter: str, signature: str, src_path: Path, tgt_path: Path
 ) -> str:
@@ -1741,8 +1774,19 @@ def check_probe(ledger: Path, raw_query: bytes) -> str:
     graph, engines, _ = _replay_ledger(ledger, log)
     if q.foundation not in graph.parents:
         raise Refusal(outcome="REFUSED", rule="F9", condition="foundation-not-adopted", foundation=q.foundation)
+    if q.foundation in graph.undermined:
+        return state(outcome="UNDERMINED", foundation=q.foundation)
 
-    if (q.foundation, q.probe_line) in graph.demoted:
+    alpha_key = q.alpha
+    if (
+        isinstance(q.probe, (PR.StatisticallyBeats, PR.PairedStatisticallyBeats))
+        and not q.alpha_specified
+    ):
+        dist_eng = engines.get("dist_shift")
+        reading = None if dist_eng is None else dist_eng._readings.get(q.foundation)  # type: ignore[attr-defined]
+        if reading is not None:
+            alpha_key = reading.frame.alpha
+    if _demoted_key(q.foundation, q.probe, alpha_key) in graph.demoted:
         return state(outcome="VALID-LOCAL-ONLY", foundation=q.foundation)
 
     engine_key = _engine_key_for_probe(q.probe)
@@ -1772,6 +1816,12 @@ def check_probe(ledger: Path, raw_query: bytes) -> str:
     if verdict.kind == "FRAME_ARTIFACT":
         return state(outcome="FRAME-ARTIFACT", foundation=q.foundation)
     raise Refusal(outcome="REFUSED", rule="F12", condition="transform-refused", foundation=q.foundation)
+
+
+def _demoted_key(foundation: str, probe: object, alpha: float) -> tuple[object, ...]:
+    if isinstance(probe, (PR.StatisticallyBeats, PR.PairedStatisticallyBeats)):
+        return (foundation, repr(probe), alpha)
+    return (foundation, repr(probe), None)
 
 
 def _override_dist_alpha(engine: object, alpha: float) -> None:
