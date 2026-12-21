@@ -291,7 +291,10 @@ def _apply_proj_op(op: ClosedProjOp, reading: Reading, target_frame: Frame) -> R
         series = reading.get(target)
         lons = []
         for (ox, oy, _oz, *_), (tx, ty, _tz, *_) in zip(obs, series):
-            ang = math.degrees(math.atan2(ty - oy, tx - ox)) % 360.0
+            dx, dy = tx - ox, ty - oy
+            if dx == 0.0 and dy == 0.0:
+                raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "atan2(0, 0) is degenerate in SkyAnglesOp")
+            ang = math.degrees(math.atan2(dy, dx)) % 360.0
             lons.append(ang)
         out[f"lon_{target}"] = lons
     if op.include_venus_phase:
@@ -378,7 +381,12 @@ def _eval_probe(probe: ClosedProbe, reading: Reading) -> object:
             lons = reading.get(f"lon_{probe.body}")
         elif reading.frame.kind == "kinematic":
             series = reading.get(probe.body)
-            lons = tuple(math.degrees(math.atan2(y, x)) % 360.0 for x, y, *_ in series)
+            lons_list = []
+            for x, y, *_ in series:
+                if x == 0.0 and y == 0.0:
+                    raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "atan2(0, 0) is degenerate in HasRetrograde")
+                lons_list.append(math.degrees(math.atan2(y, x)) % 360.0)
+            lons = tuple(lons_list)
         else:
             raise Refusal("REFUSED_UNSUPPORTED_OP", "HasRetrograde requires sky or kinematic frame")
         retro = sum(1 for a, b in zip(lons, lons[1:]) if _wrap_deg(b - a) < 0.0)

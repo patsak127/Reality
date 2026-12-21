@@ -4,10 +4,11 @@
 Tests:
   1. Real NASA/JPL 2024-25 Turn 1 (Earth -> Sun via OriginShiftOp):
      - Permissionless `verify-proof` (exit 14, zero SSH keys)
-     - Live `undermine-transform` (exit 11) -> `impact` (exit 13) -> Jupiter `HOLDS-UNDERMINED` (exit 12, 167/730)
+     - Live `undermine-transform` demotes only the frame-local claim (`VALID-LOCAL-ONLY`, exit 19)
+     - Jupiter remains clean `HOLDS` (exit 0, 167/730); earth-frame stays `undermined=no`
      - Sun remains clean `DOES-NOT-HOLD` (exit 1, unflagged)
-  2. Turn 2 (Sun -> Drift via GalileanBoostOp + BodyAtRest(Sun)) undermines sun-frame
-  3. Turn 3 (Rest_4D -> Boost_0.6c via LorentzBoostOp): SpatialDistance undermines; SpacetimeInterval REFUSED
+  2. Turn 2 (Sun -> Drift via GalileanBoostOp + BodyAtRest(Sun)) demotes that claim on sun-frame
+  3. Turn 3 (Rest_4D -> Boost_0.6c via LorentzBoostOp): SpatialDistance is FRAME-ARTIFACT; SpacetimeInterval REFUSED
   4. All 11 adversarial attacks:
      - Flipped-direction attack (trying to knock down Sun with HasRetrograde(Mars))
      - Invariant undermine attack (PairwiseDistance)
@@ -222,18 +223,22 @@ class RealityV2Test(unittest.TestCase):
         self.assertEqual(rc_v, 14, out_v)
         self.assertIn(f"outcome=FRAME-ARTIFACT foundation={ids['fe']}", out_v)
 
-        # Symmetric invertible shift CANNOT undermine the whole earth-frame foundation
+        # Empirically verified FRAME-ARTIFACT demotes only this claim; earth-frame stays intact
         sig = self.sign("p-turn1.txt", "reality-transform-1")
         rc_u, out_u = self.run_v2("undermine-transform", "ledger", "p-turn1.txt", sig, KEY_TRANSFORM,
                                   "earth-vectors.tsv", "sun-vectors.tsv")
-        self.assertEqual(rc_u, 3, out_u)
-        self.assertIn("rule=F11 condition=symmetric-morphism", out_u)
+        self.assertEqual(rc_u, 19, out_u)
+        self.assertIn(f"outcome=VALID-LOCAL-ONLY foundation={ids['fe']}", out_u)
 
-        # Both foundations remain intact (undermined=no)
         rc_i, out_i = self.run_v2("impact", "ledger", ids["fe"])
         self.assertEqual(rc_i, 13, out_i)
         self.assertIn(f"outcome=IMPACT foundation={ids['fe']} undermined=no foundations=1 measures=1", out_i)
         self.assertIn(f"outcome=DEPENDS foundation={ids['fp']}", out_i)
+
+        _write(self.work / "pq-retro.txt", self.make_probe_query(ids["fe"], "has-retrograde Mars"))
+        rc_p, out_p = self.run_v2("check-probe", "ledger", "pq-retro.txt")
+        self.assertEqual(rc_p, 19, out_p)
+        self.assertEqual(out_p, f"outcome=VALID-LOCAL-ONLY foundation={ids['fe']}")
 
         rc_j, out_j = self.run_v2("check", "ledger", "q-jupiter.txt", "jupiter-seen-from-earth.tsv")
         self.assertEqual(rc_j, 0, out_j)
@@ -259,8 +264,8 @@ class RealityV2Test(unittest.TestCase):
         sig = self.sign("p-turn2.txt", "reality-transform-1")
         rc, out = self.run_v2("undermine-transform", "ledger", "p-turn2.txt", sig, KEY_TRANSFORM,
                               "sun-vectors.tsv", "drift-vectors.tsv")
-        self.assertEqual(rc, 3, out)
-        self.assertIn("rule=F11 condition=symmetric-morphism", out)
+        self.assertEqual(rc, 19, out)
+        self.assertIn(f"outcome=VALID-LOCAL-ONLY foundation={ids['fs']}", out)
 
         rc_i, out_i = self.run_v2("impact", "ledger", ids["fs"])
         self.assertEqual(rc_i, 13, out_i)
@@ -301,8 +306,7 @@ class RealityV2Test(unittest.TestCase):
         self.assertEqual(rc_inv, 3, out_inv)
         self.assertIn("rule=F11 condition=probe-is-invariant", out_inv)
 
-        # SpatialDistance IS a frame artifact on verify-proof (exit 14),
-        # but is non-boolean on a symmetric shift so CANNOT undermine rest-4d!
+        # SpatialDistance IS a frame artifact; claim demotion leaves rest-4d intact
         p_art = self.make_proof(fr, fb, hr, hb, "1e-9",
                                 "lorentz-boost 0.6 inverse lorentz-boost -0.6",
                                 "spatial-distance E1 E2")
@@ -314,8 +318,11 @@ class RealityV2Test(unittest.TestCase):
         rc_art, out_art = self.run_v2("undermine-transform", "ledger", "p-art.txt",
                                       self.sign("p-art.txt", "reality-transform-1"), KEY_TRANSFORM,
                                       "rest4d.tsv", "boost4d.tsv")
-        self.assertEqual(rc_art, 3, out_art)
-        self.assertIn("rule=F11 condition=non-boolean-probe", out_art)
+        self.assertEqual(rc_art, 19, out_art)
+        self.assertIn(f"outcome=VALID-LOCAL-ONLY foundation={fr}", out_art)
+        rc_i, out_i = self.run_v2("impact", "ledger", fr)
+        self.assertEqual(rc_i, 13, out_i)
+        self.assertIn("undermined=no", out_i)
 
     def test_04_attack_flipped_direction_cannot_knock_down_sun_with_retrograde(self) -> None:
         ids = self.setup_orbital_ledger()
@@ -456,11 +463,11 @@ class RealityV2Test(unittest.TestCase):
 
         rc_i, out_i = self.run_v2("impact", "ledger", ids["fe"])
         self.assertEqual(rc_i, 6, out_i)
-        self.assertIn("outcome=LEDGER-UNREADABLE condition=replay-failed", out_i)
+        self.assertIn("outcome=LEDGER-UNREADABLE condition=hash-chain-broken", out_i)
 
         rc_j, out_j = self.run_v2("check", "ledger", "q-jupiter.txt", "jupiter-seen-from-earth.tsv")
         self.assertEqual(rc_j, 6, out_j)
-        self.assertIn("outcome=LEDGER-UNREADABLE condition=replay-failed", out_j)
+        self.assertIn("outcome=LEDGER-UNREADABLE condition=hash-chain-broken", out_j)
 
     def test_09_attack_post_hoc_blob_corruption_fails_closed(self) -> None:
         sm_trace, _, _, _ = D2.simulate_world()
@@ -481,7 +488,7 @@ class RealityV2Test(unittest.TestCase):
         _write(self.work / "p-ok.txt", proof)
         rc, out = self.run_v2("undermine-transform", "ledger", "p-ok.txt",
                               self.sign("p-ok.txt", "reality-transform-1"), KEY_TRANSFORM, "emb.tsv", "mic.tsv")
-        self.assertEqual(rc, 11, out)
+        self.assertEqual(rc, 19, out)
 
         # Corrupt 1 byte of the pinned blob -> MUST fail closed (LEDGER-UNREADABLE, exit 6)
         blob_path = self.work / "ledger" / "blobs" / h_mic
@@ -623,8 +630,8 @@ class RealityV2Test(unittest.TestCase):
         rc_u, out_u = self.run_v2("undermine-transform", "ledger", "p-gsm-art.txt",
                                   self.sign("p-gsm-art.txt", "reality-transform-1"), KEY_TRANSFORM,
                                   "gsm-static-scores.tsv", "gsm-noop-scores.tsv")
-        self.assertEqual(rc_u, 3, out_u)
-        self.assertIn("rule=F11 condition=symmetric-morphism", out_u)
+        self.assertEqual(rc_u, 19, out_u)
+        self.assertIn(f"outcome=VALID-LOCAL-ONLY foundation={fgs}", out_u)
 
         rc_c, out_c = self.run_v2("check", "ledger", "q-open.txt", "llm-gsm8k-100-open.tsv")
         self.assertEqual(rc_c, 0, out_c)
@@ -699,7 +706,7 @@ class RealityV2Test(unittest.TestCase):
         self.assertEqual(rc_s, 3, out_s)
         self.assertIn("rule=F11 condition=transform-refused", out_s)
 
-        # Coordinate probe is FRAME-ARTIFACT on verify-proof, refused as undermine of whole foundation
+        # Coordinate probe is FRAME-ARTIFACT; claim demotion leaves the foundation intact
         p_slot = self.make_proof(fstd, fdist, h_std, h_dist, "1e-9",
                                  "bit-gauge 1 1 1 0 0 1 inverse bit-gauge 0 1 1 1 1 1",
                                  "dedicated-slot-tracks 1")
@@ -711,8 +718,11 @@ class RealityV2Test(unittest.TestCase):
         rc_u, out_u = self.run_v2("undermine-transform", "ledger", "p-aslot.txt",
                                   self.sign("p-aslot.txt", "reality-transform-1"), KEY_TRANSFORM,
                                   "pol-std.tsv", "pol-dist.tsv")
-        self.assertEqual(rc_u, 3, out_u)
-        self.assertIn("rule=F11 condition=symmetric-morphism", out_u)
+        self.assertEqual(rc_u, 19, out_u)
+        self.assertIn(f"outcome=VALID-LOCAL-ONLY foundation={fstd}", out_u)
+        rc_i, out_i = self.run_v2("impact", "ledger", fstd)
+        self.assertEqual(rc_i, 13, out_i)
+        self.assertIn("undermined=no", out_i)
 
     def test_14_unified_embedded_projection_undermines_open_future_and_rejects_mismatch(self) -> None:
         sm_trace, zombie_trace, _, _ = D2.simulate_world()
@@ -739,18 +749,24 @@ class RealityV2Test(unittest.TestCase):
         self.assertEqual(rc, 14, out)
         self.assertIn(f"outcome=FRAME-ARTIFACT foundation={f1}", out)
 
-        # Legitimate asymmetric undermine-transform SUCCEEDS and cascades HOLDS-UNDERMINED!
+        # Claim demotion marks has-open-future VALID-LOCAL-ONLY without tainting the reward measure
         _write(self.work / "q-emb.txt",
                f"reality 1\nquestion share-at-least\ntable sha256 {h_emb}\npredicate column-equals reward 1\nat-least 1 of 1\n")
         self.assertEqual(self.run_v2("propose", "ledger", "q-emb.txt", "emb.tsv")[0], 8)
         self.assertEqual(self.run_v2("adopt", "ledger", "q-emb.txt", self.sign("q-emb.txt", "reality-adopt-1"), KEY_ADOPT, "emb.tsv")[0], 9)
         rc_u, out_u = self.run_v2("undermine-transform", "ledger", "p-emb.txt",
                                   self.sign("p-emb.txt", "reality-transform-1"), KEY_TRANSFORM, "emb.tsv", "mic.tsv")
-        self.assertEqual(rc_u, 11, out_u)
-        self.assertIn(f"outcome=UNDERMINED foundation={f1} side=1", out_u)
+        self.assertEqual(rc_u, 19, out_u)
+        self.assertIn(f"outcome=VALID-LOCAL-ONLY foundation={f1}", out_u)
+        _write(self.work / "pq-open.txt", self.make_probe_query(f1, "has-open-future"))
+        rc_p, out_p = self.run_v2("check-probe", "ledger", "pq-open.txt")
+        self.assertEqual(rc_p, 19, out_p)
         rc_c, out_c = self.run_v2("check", "ledger", "q-emb.txt", "emb.tsv")
-        self.assertEqual(rc_c, 12, out_c)
-        self.assertIn(f"undermined-foundation={f1} undermines=1", out_c)
+        self.assertEqual(rc_c, 0, out_c)
+        self.assertIn("outcome=HOLDS ", out_c)
+        rc_i, out_i = self.run_v2("impact", "ledger", f1)
+        self.assertEqual(rc_i, 13, out_i)
+        self.assertIn("undermined=no", out_i)
 
         # Mismatched microstate (zombie trace does NOT project to sm embedded trace!) -> REFUSED!
         p_bad = self.make_proof(f1, f2, h_emb, h_bad, "1e-9",
@@ -825,7 +841,8 @@ class RealityV2Test(unittest.TestCase):
         _write(self.work / "u-emb.txt", p_emb)
         rc3, out3 = self.run_v2("undermine-transform", "ledger", "u-emb.txt",
                                 self.sign("u-emb.txt", "reality-transform-1"), KEY_TRANSFORM, "emb.tsv", "mic.tsv")
-        self.assertEqual(rc3, 11, out3)
+        self.assertEqual(rc3, 19, out3)
+        self.assertIn(f"outcome=VALID-LOCAL-ONLY foundation={femb}", out3)
 
         _write(self.work / "pq-p.txt", self.make_probe_query(ids["fe"], "has-retrograde Mars"))
         self.assertEqual(self.run_v2("check-probe", "ledger", "pq-p.txt")[0], 14)
@@ -833,7 +850,7 @@ class RealityV2Test(unittest.TestCase):
         self.assertEqual(self.run_v2("check-probe", "ledger", "pq-a.txt")[0], 16)
         rc_i, out_i = self.run_v2("impact", "ledger", femb)
         self.assertEqual(rc_i, 13, out_i)
-        self.assertIn("undermined=yes", out_i)
+        self.assertIn("undermined=no", out_i)
 
     # --- Rule F12: Multi-Hop Shift Graph (adopt-shift / check-probe) & compare-models ---
 
@@ -875,7 +892,7 @@ class RealityV2Test(unittest.TestCase):
             _write(self.work / "pq.txt", self.make_probe_query(ids["fe"], probe_str))
             rc, out = self.run_v2("check-probe", "ledger", "pq.txt")
             self.assertEqual(rc, 16, out)
-            self.assertEqual(out, f"outcome=INVARIANT-UNDER foundation={ids['fe']} frames=3 transforms=2")
+            self.assertEqual(out, f"outcome=INVARIANT-UNDER foundation={ids['fe']} frames=3 transforms=3")
 
         # Frame artifacts caught across the multi-hop graph
         _write(self.work / "pq-retro.txt", self.make_probe_query(ids["fe"], "has-retrograde Mars"))
@@ -1108,8 +1125,8 @@ class RealityV2Test(unittest.TestCase):
             _write(self.work / name, "entity\tsample\n" + "\n".join(f"Y\t{v:.12g}" for v in vals) + "\n")
             return _sha256(self.work / name)
 
-        ha = write_samp("ta.tsv", (0.50, 0.50))
-        hb = write_samp("tb.tsv", (0.56, 0.56))
+        ha = write_samp("ta.tsv", PR._det_noisy_samples(0.50, 0.35, 200))
+        hb = write_samp("tb.tsv", PR._det_noisy_samples(0.56, 0.35, 200))
         h12 = write_samp("obs12.tsv", PR._det_noisy_samples(0.50, 0.35, 12))
         h2k = write_samp("obs2k.tsv", PR._det_noisy_samples(0.50, 0.35, 2000))
 
@@ -1147,10 +1164,16 @@ class RealityV2Test(unittest.TestCase):
         rc2, out2 = self.run_v2("undermine-transform", "ledger", "pe2.txt",
                                 self.sign("pe2.txt", "reality-transform-1"), KEY_TRANSFORM,
                                 "sun-vectors.tsv", "earth-vectors.tsv")
-        self.assertEqual(rc1, 3, out1)
-        self.assertIn("rule=F11 condition=symmetric-morphism", out1)
-        self.assertEqual(rc2, 3, out2)
-        self.assertIn("rule=F11 condition=symmetric-morphism", out2)
+        self.assertEqual(rc1, 19, out1)
+        self.assertIn(f"outcome=VALID-LOCAL-ONLY foundation={ids['fe']}", out1)
+        self.assertEqual(rc2, 19, out2)
+        self.assertIn(f"outcome=VALID-LOCAL-ONLY foundation={ids['fs']}", out2)
+        rc_i, out_i = self.run_v2("impact", "ledger", ids["fe"])
+        self.assertEqual(rc_i, 13, out_i)
+        self.assertIn("undermined=no", out_i)
+        rc_j, out_j = self.run_v2("impact", "ledger", ids["fs"])
+        self.assertEqual(rc_j, 13, out_j)
+        self.assertIn("undermined=no", out_j)
 
     def test_26_hardening_non_boolean_probes_refused_in_both_directions(self) -> None:
         s1 = "entity\tsample\n" + "\n".join(f"A\t{80 + i}\nB\t{10 + i}" for i in range(10)) + "\n"
@@ -1177,8 +1200,8 @@ class RealityV2Test(unittest.TestCase):
                                                    "dist-stat-beats A B"))
             rc, out = self.run_v2("undermine-transform", "ledger", nm,
                                   self.sign(nm, "reality-transform-1"), KEY_TRANSFORM, t1, t2)
-            self.assertEqual(rc, 3, out)
-            self.assertIn("rule=F11 condition=non-boolean-probe", out)
+            self.assertEqual(rc, 19, out)
+            self.assertIn("outcome=VALID-LOCAL-ONLY", out)
 
     def test_27_hardening_v1_undermine_replays_witness_blobs_fail_closed(self) -> None:
         _write(self.work / "t1.tsv", "id\tc\n1\tx\n")
@@ -1233,7 +1256,7 @@ class RealityV2Test(unittest.TestCase):
             }) + "\n")
         rc_inj, out_inj = self.run_v2("impact", "ledger", fb)
         self.assertEqual(rc_inj, 6, out_inj)
-        self.assertIn("outcome=LEDGER-UNREADABLE condition=replay-failed", out_inj)
+        self.assertIn("outcome=LEDGER-UNREADABLE condition=hash-chain-broken", out_inj)
 
     def test_28_hardening_adopters_requires_explicit_namespace_pinning(self) -> None:
         pub = (self.work / f"key_{KEY_FOUND}.pub").read_text(encoding="ascii").split()
@@ -1241,6 +1264,7 @@ class RealityV2Test(unittest.TestCase):
         sig = self.sign("f1.txt", "reality-foundation-1")
         for bad_line in (
             f"{KEY_FOUND} {pub[0]} {pub[1]}\n",
+            f"{KEY_FOUND} namespaces=reality-foundation-1 {pub[0]} {pub[1]}\n",
             f'{KEY_FOUND} namespaces="*" {pub[0]} {pub[1]}\n',
             f'{KEY_FOUND} namespaces="reality-unknown-1" {pub[0]} {pub[1]}\n',
             f'{KEY_FOUND} namespaces="reality-foundation-1",namespaces="reality-shift-1" {pub[0]} {pub[1]}\n',

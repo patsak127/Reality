@@ -18,9 +18,10 @@ Primary source files (exact same mini-v2.0.0 harness, exact same 500 GitHub issu
 
 What run_case.py verifies against unmodified v2/reality_v2.py:
 - Part A (Real Jensen Linear <-> Log Cost Flip on all 500 real issues):
-  1. Mean cost ranking flips between linear ($0.4736 > $0.4478) and log (-1.0022 < -0.9991) scales -> FRAME-ARTIFACT (exit 14) on verify-proof/check-probe; undermine-transform is refused (exit 3, symmetric-morphism), leaving linear-mean-cost-frame intact (impact undermined=no) and the downstream per-repo measure HOLDS (exit 0).
-  2. Median cost ranking ($0.3650 > $0.3552) survives the log transform -> REFUSED probe-is-invariant (exit 3) on verify-proof and INVARIANT-UNDER (exit 16) on check-probe.
+  1. Mean cost ranking flips between linear ($0.4736 > $0.4478) and log (-1.0022 < -0.9991) scales -> FRAME-ARTIFACT (exit 14) on verify-proof/check-probe; undermine-transform demotes only that mean-cost claim to VALID-LOCAL-ONLY (exit 19), leaving linear-mean-cost-frame intact (impact undermined=no) and the downstream per-repo measure HOLDS (exit 0).
+  2. Median cost ranking ($0.3650 > $0.3552) survives the log transform -> REFUSED probe-is-invariant (exit 3) on verify-proof and INVARIANT-UNDER (exit 16) on check-probe, including after the mean-cost claim has been demoted.
   3. Reversing the claim direction in the source frame is refused -> REFUSED claim-not-true-in-source (exit 3).
-- Part B (Real Statistical Resolution & Leaderboard Noise on 500 real 0/1 outcomes):
-  1. Welch test on all 500 issues: claude-4-6-opus (75.6%) vs gpt-5-2-high (72.8%) is TIE_IN_NOISE (p = 0.3118); claude-4-6-opus vs deepseek-3-2-high (70.0%) is A_BEATS_B (p = 0.0464).
-  2. compare-models (projection dist-noise) comparing gpt-5-2-high and deepseek-3-2-high against observed claude-4-6-opus outcomes transitions from UNDERDETERMINED (exit 17, passing=2) on the first 50 issues to UNCONTESTED (exit 15, passing=1) on all 500 issues.
+  4. The linear <-> log shift is adopted with distinct source/target tolerances (`epsilon 1e-4 1e-6`).
+- Part B (Paired binary outcomes on the exact same 500 GitHub issues):
+  1. Exact McNemar / binomial test on discordant pairs: claude-4-6-opus vs gpt-5-2-high is TIE_IN_NOISE; claude-4-6-opus vs deepseek-3-2-high is A_BEATS_B; gpt-5-2-high vs deepseek-3-2-high is TIE_IN_NOISE.
+  2. Unpaired exact Welch Student-t p-values are printed as a contrast. No model is treated as ground-truth observed reality for compare-models.

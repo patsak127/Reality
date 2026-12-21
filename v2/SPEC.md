@@ -1,6 +1,6 @@
 Reality v2: Frame-Transform-Invariant Checker and Custody Ledger
 
-Reality v2 (`v2/reality_v2.py`, 1,745 lines) is a standalone closed-vocabulary
+Reality v2 (`v2/reality_v2.py`, 1,949 lines) is a standalone closed-vocabulary
 checker (v1 files archived under tag `v1-archive`; the 8 data tables v2
 uses live under `v2/tables/`). It keeps the v1 rule numbers F1 to F10 for
 measures, foundations, tags, and witness undermines, and enforces Rules F11
@@ -18,37 +18,45 @@ closed conditions, refusal rules, and trust boundaries of Reality v2.
 - No passenger data: numeric TSV tables accept only declared numeric columns
   or strict integers. Undeclared fields, prose tags, booleans disguised as
   numbers, non-ASCII bytes, and non-finite floats are refused at entry.
-- Separating frame artifacts from foundation undermines:
-  A `FRAME_ARTIFACT` across a symmetric invertible shift (`physics_shift`,
-  `agent_gauge`, `expr_shift`, `dist_shift`) or symmetric span (`eval_span`,
-  `dist_span`) proves that the *probe* is frame-dependent, NOT that the entire
-  `source-foundation` is false. Earlier drafts of this spec claimed that a
-  `True -> False` boolean check alone prevented picking the loser; that
-  contradiction is removed because complementary probes (e.g. `body-at-rest
-  Earth` vs `body-at-rest Sun`, `model-beats A B` vs `model-beats B A`) knock
-  down either foundation, and non-boolean probes bypassed the boolean check.
-  Accordingly:
+- Unified custody for claims and foundations:
+  A `FRAME_ARTIFACT` proves that the *probe* is frame-dependent. Claims/probes
+  are first-class custody objects alongside foundations.
   - `verify-proof` reports `FRAME-ARTIFACT` (exit 14) for probe
     frame-dependence without altering custody state.
-  - `undermine-transform` permits knocking down `source-foundation` ONLY for a
-    genuinely asymmetric byte-verified lossy projection (`embedded-projection`:
-    `microstate -> embedded`, where `target` projects row-for-row onto `source`
-    while discarding `env_hid`) AND a boolean probe evaluating `True` in source
-    and `False` in target. Symmetric morphisms are refused (`symmetric-morphism`);
-    non-boolean probes are refused (`non-boolean-probe`).
-- Fail-closed blob replay:
+  - `undermine-transform` records a claim-level demotion after a live
+    byte-verified `FRAME-ARTIFACT`: that specific probe on `source-foundation`
+    becomes `VALID-LOCAL-ONLY` (exit 19). Cross-frame citation of the demoted
+    claim is blocked (`check-probe` returns `VALID-LOCAL-ONLY`). Unrelated
+    empirical measurements tagged on the same foundation stay `HOLDS`.
+    The same demotion rule applies to every morphism, including invertible
+    shifts, spans, and `embedded-projection`. Boolean probes still require
+    `True` in source and `False` in target.
+  - Whole-foundation undermining is reserved for empirically verified
+    foundation-level contradictions (`undermine` with a `share-agrees` witness
+    that `DOES-NOT-HOLD`). `impact` reports transitive undermining.
+- Fail-closed blob replay and hash-chained log:
   Every `undermine` (v1 witness), `transform-undermine`, and `shift-adoption`
   entry pins its backing bytes under `ledger/blobs/<sha256>` and is replayed on
   every graph read (`check`, `impact`, `adopt-shift`, `check-probe`,
   `adopt-foundation`, `tag`, `undermine`, `undermine-transform`). Missing or
   SHA-256-mismatched blobs fail closed with `LEDGER-UNREADABLE condition=blob-unreadable`
   (exit 6); failed replay of any active signed entry fails closed with
-  `LEDGER-UNREADABLE condition=replay-failed` (exit 6).
+  `LEDGER-UNREADABLE condition=replay-failed` (exit 6). `ledger/log` entries
+  carry `prev_hash` / `entry_hash`. The local chain detects accidental
+  corruption and naive deletion, insertion, reordering, or silent edits that
+  leave those hashes unrecomputed; those cases fail closed with
+  `condition=hash-chain-broken`. Forged signatures fail closed with
+  `condition=signature-unverified`. Unknown record kinds fail closed with
+  `condition=log-line-not-a-record`. Blob writes are atomic
+  (temp file in the target directory + `os.replace`); `record()` takes an
+  exclusive `fcntl` lock.
 - Explicit SSH namespace pinning:
   `ledger/adopters` must explicitly pin every active key line with a single
-  `namespaces="..."` option containing only non-empty unique entries from the
-  five declared namespaces. Bare unpinned keys, wildcards (`*`), unknown
-  namespaces, and duplicate `namespaces=` options fail closed with
+  quoted `namespaces="..."` option containing only non-empty unique entries from the
+  five declared namespaces, and every principal must be a concrete literal
+  identity (`[A-Za-z0-9._@-]+`). Bare unpinned keys, unquoted `namespaces=...`,
+  wildcard principals (`*`, `?`, `[`, or any glob/pattern), unknown namespaces,
+  and duplicate `namespaces=` options fail closed with
   `LEDGER-UNREADABLE condition=adopters-unpinned` (exit 6).
 - Earned verdicts only: verdicts are engine-computed and deeply immutable.
 
@@ -73,13 +81,28 @@ What v2 still does not claim (explicit trust boundaries):
 - `embedded-projection` discard label: the `discards <TOKEN>` label is
   signer-supplied metadata; `EmbeddedProjectionOp` itself always projects
   `(t, env_vis, env_hid, r0, r1, action, reward) -> (t, env_vis, r0, r1, action, reward)`.
-- Statistical approximation: `prob_domain._welch_p_value` computes a two-sided
-  normal approximation with a small-df factor `sqrt(df / (df + 2))`, not an
-  exact Student-t CDF. `_two_sided_z_crit` requires `alpha` in `[1e-15, 0.5)`
-  to avoid IEEE-754 float64 precision collapse against `1.0`.
-- Unchained plain-file ledger: `ledger/log` has no hash chain. Deleting or
-  reordering lines (including deleting an `undermine`, `transform-undermine`,
-  or `shift-adoption` line) is NOT detected.
+- Microstate hidden-state clocks: `AgentReading` rejects `env_hid` copied from
+  the timestamp or a strictly monotone consecutive clock. `HasOpenFuture` on
+  microstate refuses a trace with no recurrent state, and refuses to certify
+  `HasOpenFuture == False` when an embedded branching witness is backed only by
+  a non-recurrent hidden value. A one-row stutter such as
+  `env_hid = [0, 1, 2, ..., 10, 3]` or `[0, 1, 2, 3, 0]` therefore cannot
+  manufacture determinism on an otherwise non-recurrent trace.
+- Statistics: `prob_domain._welch_p_value` computes an exact two-sided
+  Student-t p-value via the regularized incomplete beta (continued fraction /
+  Lentz). Paired binary outcomes use exact McNemar (`dist-paired-beats`) in
+  log-space, so discordant `n >= 1024` returns a finite p-value in `[0, 1]`.
+  `DistEngine.compare_models_at` under `SamplingNoiseProjOp` uses Wasserstein-1
+  against a two-sample band `z_{alpha/2} * sd_obs * sqrt(1/n_obs + 1/n_cand) + epsilon`.
+  The observed scale sets the width, so an under-sampled true generator is not
+  rejected for candidate sampling error, while a bimodal mismatch still fails.
+  `_two_sided_z_crit` requires `alpha` in `[1e-15, 0.5)` to avoid IEEE-754
+  float64 precision collapse against `1.0`.
+- Hash-chain writer attacks: the unkeyed local `ledger/log` chain does not
+  stop an attacker with write access from truncating the tail or deleting a
+  line and recomputing `prev_hash` / `entry_hash`. Preventing those attacks
+  requires an external tip anchor, such as a signed or pinned tip hash kept
+  outside the ledger directory.
 - Multi-namespace keys: `adopters` forbids unpinned keys, wildcards, and
   unknown namespaces, but permits an operator to explicitly list multiple
   declared namespaces on one key (`namespaces="a,b"`). Physical key separation
@@ -91,7 +114,7 @@ What v2 still does not claim (explicit trust boundaries):
 
 2. The three morphisms (kernel.py)
 
-All five tested domains share one GraphKernel (`v2/kernel.py`, 433 lines):
+All five tested domains share one GraphKernel (`v2/kernel.py`, 508 lines):
 
 1. InvertibleShift (A <-> B)
    Bidirectional map with explicit forward and inverse ops. Before registration
@@ -101,7 +124,9 @@ All five tested domains share one GraphKernel (`v2/kernel.py`, 433 lines):
    - bidirectional round-trip identity against `min(epsilon_A, epsilon_B)`
      using `not (err <= eps)` so NaN cannot fail open,
    - agreement with any existing target reading within target epsilon,
-   - global connected-component BFS path consistency across all cycles N >= 3.
+   - global connected-component BFS path consistency across all cycles N >= 3,
+   - stored-reading consistency across every sibling pair in the component, so
+     `F0 -> F1` at `+0.8 epsilon` and `F0 -> F2` at `-0.8 epsilon` is refused.
 
 2. LossyProjection (M -> O)
    Deterministic map from a richer frame to a coarser observed frame. Must
@@ -116,6 +141,12 @@ All five tested domains share one GraphKernel (`v2/kernel.py`, 433 lines):
    matching frame units and non-empty `discards` on both lenses (see trust
    boundary above regarding CLI metadata and task provenance).
 
+`evaluate_probe` validates transported readings against registered readings and
+counts every verified undirected edge, including cycle-closing edges.
+`check-probe` selects the engine that matches the probe type, so an
+`internal_policy` TSV adopted in both `agent_gauge` and `expr_shift` cannot
+shadow a valid `ExprProbe`.
+
 
 3. Closed ASCII wire formats (reality 2)
 
@@ -123,7 +154,7 @@ Every `reality 2` document is ASCII, LF-terminated (`\n` only), with fixed
 line count and exact tokens (`TOKEN = [!-~]+`, no spaces inside tokens). Prose
 is never parsed and input text is never echoed in output.
 
-3.1 Transform Proof (Rule F11, exactly 9 lines)
+3.1 Transform Proof (Rule F11, 9 lines, optional trailing `alpha`)
 
     reality 2
     transform-proof
@@ -131,13 +162,16 @@ is never parsed and input text is never echoed in output.
     target-foundation sha256 <64-hex>
     source-table sha256 <64-hex>
     target-table sha256 <64-hex>
-    epsilon <positive-finite-float>
+    epsilon <positive-finite-float> [<positive-finite-float>]
     shift <morphism-spec>
     probe <probe-spec>
+    [alpha <float in (0, 0.5)>]
 
 Constraints:
 - `source-foundation != target-foundation` (else F11 `same-foundation`, line 4).
 - `source-table != target-table` (else F11 `same-table`, line 6).
+- `epsilon` may declare distinct source and target tolerances for
+  scale-changing shifts (`dist-log`, `dist-affine`).
 - In `undermine-transform`, `source-table` must be tagged on
   `source-foundation` and not transitively under `target-foundation`;
   `target-table` must be tagged on `target-foundation` and not transitively
@@ -147,16 +181,12 @@ Constraints:
 - Boolean orientation rule: for boolean probes, `value_in_frame` must be `True`
   (`claim-not-true-in-source`) and `value_after_transform` must be `False`
   (`direction-not-broken`).
-- `verify-proof` accepts non-boolean probes as `FRAME-ARTIFACT` (exit 14) in
-  either direction because it reports probe frame-dependence only and never
-  undermines a foundation.
+- `verify-proof` accepts non-boolean probes as `FRAME-ARTIFACT` (exit 14).
 - `undermine-transform` (and replay of `transform-undermine` ledger entries)
-  requires:
-  1. a boolean probe (`non-boolean-probe` otherwise), and
-  2. an asymmetric lossy projection (`agent_projection`; `symmetric-morphism`
-     otherwise).
+  demotes the named probe on `source-foundation` after the same empirical
+  `FRAME-ARTIFACT` check used by `verify-proof`.
 
-3.2 Shift Edge (Rule F12, exactly 8 lines)
+3.2 Shift Edge (Rule F12, 8 lines, optional trailing `alpha`)
 
     reality 2
     shift-edge
@@ -164,8 +194,9 @@ Constraints:
     target-foundation sha256 <64-hex>
     source-table sha256 <64-hex>
     target-table sha256 <64-hex>
-    epsilon <positive-finite-float>
+    epsilon <positive-finite-float> [<positive-finite-float>]
     shift <invertible-shift-spec>
+    [alpha <float in (0, 0.5)>]
 
 Adopted under SSH namespace `reality-shift-1` after replaying the ledger
 sequentially against the prefix graph up to each log entry, verifying
@@ -173,22 +204,28 @@ round-trip, frame metadata equality (`_seed_pair`), reading consistency, and
 N-cycle holonomy. Later `tag` entries do not retroactively drop earlier valid
 shift edges.
 
-3.3 Probe Query (Rule F12, exactly 4 lines)
+3.3 Probe Query (Rule F12, 4 lines, optional trailing `alpha`)
 
     reality 2
     probe-query
     foundation sha256 <64-hex>
     probe <probe-spec>
+    [alpha <float in (0, 0.5)>]
 
 Permissionless. Replays the verified ledger fail-closed and evaluates `probe`
-across every frame reachable from `foundation`.
+across every frame reachable from `foundation`. A previously demoted claim
+returns `VALID-LOCAL-ONLY` (exit 19). When the optional `alpha` line is
+present, `dist-stat-beats` and `dist-paired-beats` use that query `alpha`.
+When it is omitted, those probes fall back to the frame `alpha` recorded by
+the adopted shift.
 
-3.4 Model Comparison (Rule F12, 6 to 32 lines)
+3.4 Model Comparison (Rule F12, 6 to 33 lines)
 
     reality 2
     model-comparison
     observed-table sha256 <64-hex>
     epsilon <positive-finite-float>
+    [alpha <float in (0, 0.5)>]
     projection <projection-spec> discards <TOKEN>
     candidate-table sha256 <64-hex>
     [candidate-table sha256 <64-hex> ...]
@@ -208,9 +245,9 @@ Supported `<morphism-spec>` forms:
     lorentz-boost <beta_x> inverse lorentz-boost <ibeta_x>
 - Agent internals (internal_policy TSV: `env_vis r0 r1 self_signal next_action`):
     bit-gauge <m00> <m01> <m10> <m11> <b0> <b1> inverse bit-gauge <im00> <im01> <im10> <im11> <ib0> <ib1>
-- Agent partial observation (embedded TSV -> microstate TSV; asymmetric, eligible for `undermine-transform`):
+- Agent partial observation (embedded TSV -> microstate TSV):
     embedded-projection discards <TOKEN>
-- Empirical evaluation (eval TSV: `entity score`; symmetric span, `verify-proof` only):
+- Empirical evaluation (eval TSV: `entity score`):
     equivalence-span discards-source <TOKEN> discards-target <TOKEN>
 - General closed expression AST (arbitrary unique numeric columns):
     expr-map <c1>=<expr> [<c2>=<expr> ...] inverse <c1>=<expr> [<c2>=<expr> ...]
@@ -242,7 +279,8 @@ Supported `<probe-spec>` forms:
 - Distributions: `dist-mean-beats <Winner> <Loser>`,
   `dist-median-beats <Winner> <Loser>`,
   `dist-tail-exceeds <Entity> <Quantile> <Bar>`,
-  `dist-stat-beats <EntityA> <EntityB>`
+  `dist-stat-beats <EntityA> <EntityB>`,
+  `dist-paired-beats <EntityA> <EntityB>`
 
 
 5. CLI commands, closed vocabulary, and exit codes
@@ -281,42 +319,47 @@ Closed exit codes (`CODES` / `KINDS = tuple(CODES) + ("DEPENDS",)`):
   16  INVARIANT-UNDER
   17  UNDERDETERMINED
   18  PROJECTION-FAILED
+  19  VALID-LOCAL-ONLY
 
 Conditions added in hardening:
-- `symmetric-morphism` (F11): `undermine-transform` refused on symmetric
-  invertible shifts (`physics_shift`, `agent_gauge`, `expr_shift`, `dist_shift`)
-  or symmetric spans (`eval_span`, `dist_span`).
-- `non-boolean-probe` (F11): `undermine-transform` refused when the probe does
-  not evaluate to boolean values.
 - `blob-unreadable` (LEDGER-UNREADABLE): a blob referenced by an active signed
   `undermine`, `transform-undermine`, or `shift-adoption` entry is missing,
   unreadable, or fails SHA-256 verification.
 - `replay-failed` (LEDGER-UNREADABLE): an active signed ledger entry fails
   parsing, structural/side checks, witness `DOES-NOT-HOLD` replay, transform
   proof replay, or shift-edge graph/metadata replay.
+- `hash-chain-broken` (LEDGER-UNREADABLE): `ledger/log` fails `prev_hash` /
+  `entry_hash` verification after accidental corruption or a naive edit that
+  does not recompute the chain. Tail truncation of a still-valid prefix, and a
+  writer who recomputes the unkeyed hashes, are outside this local check.
+- `signature-unverified` (LEDGER-UNREADABLE): a signed ledger entry fails
+  `ssh-keygen -Y verify`, including forged signatures and keys removed from
+  `ledger/adopters`.
 - `adopters-unpinned` (LEDGER-UNREADABLE): `ledger/adopters` contains an
-  active key line without a single valid `namespaces="..."` restriction over
-  the five declared namespaces.
+  active key line without a single valid quoted `namespaces="..."` restriction
+  over the five declared namespaces, or a principal that is not a concrete
+  literal identity.
 
 Dedicated OpenSSH signing namespaces:
 - `reality-adopt-1`       (measure adoption)
 - `reality-foundation-1`  (foundation adoption and table tags)
 - `reality-undermine-1`   (witness undermine; witness blobs stored and replayed)
-- `reality-transform-1`   (asymmetric byte-verified transform undermine)
+- `reality-transform-1`   (byte-verified claim demotion)
 - `reality-shift-1`       (multi-hop shift-edge adoption)
 
 
 6. Trusted surface and line counts
 
-- `v2/reality_v2.py`: 1,745 lines
-- `v2/kernel.py`: 433 lines
-- `v2/frames.py`: 541 lines
-- `v2/domain_agent_observer.py`: 474 lines
+- `v2/reality_v2.py`: 1,949 lines
+- `v2/kernel.py`: 508 lines
+- `v2/frames.py`: 549 lines
+- `v2/domain_agent_observer.py`: 535 lines
 - `v2/domain_ai_eval.py`: 420 lines
 - `v2/expr_domain.py`: 469 lines
-- `v2/prob_domain.py`: 600 lines
+- `v2/prob_domain.py`: 755 lines
 - Runtime dependencies: Python 3.10+ standard library + OpenSSH `ssh-keygen`.
 - `v2/reality_v2.py` replays blobs on every read; memoization is deferred so
   replay stays stateless and directly auditable.
 - `v2/frames.py` keeps dedicated kinematic/spacetime op implementations
-  alongside `v2/expr_domain.py`.
+  alongside `v2/expr_domain.py`. `HasRetrograde` and `SkyAnglesOp` refuse
+  `atan2(0, 0)`.

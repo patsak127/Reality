@@ -92,6 +92,21 @@ class AgentReading:
                 raise Refusal("REFUSED_PASSENGER_DATA",
                               f"all fields in '{frame.name}' must be strict ints (no strings/bools/labels)")
             clean.append(tuple(row))
+        if frame.kind == "microstate":
+            times = [row[0] for row in clean]
+            hids = [row[2] for row in clean]
+            if times == hids:
+                raise Refusal(
+                    "REFUSED_PASSENGER_DATA",
+                    f"microstate frame '{frame.name}' rejects env_hid copied from the timestamp clock",
+                )
+            if len(clean) >= 2 and len(set(hids)) == len(hids) and all(
+                hids[i] < hids[i + 1] for i in range(len(hids) - 1)
+            ) and hids == list(range(hids[0], hids[0] + len(hids))):
+                raise Refusal(
+                    "REFUSED_PASSENGER_DATA",
+                    f"microstate frame '{frame.name}' rejects a strictly monotone clock as env_hid",
+                )
         object.__setattr__(self, "_frame", frame)
         object.__setattr__(self, "_rows", tuple(clean))
 
@@ -238,6 +253,44 @@ class EffectiveInternalStates:
 AgentProbe = Union[HasOpenFuture, DedicatedSlotTracksSignal, CausalInternalSensitivity, EffectiveInternalStates]
 
 
+def _require_recurrent_branching_witnesses(reading: AgentReading) -> None:
+    """Refuse vacuous microstate determinism manufactured by a one-row clock stutter.
+
+    A finite trace can make HasOpenFuture false on the microstate simply because
+    almost every hidden value is unique. Certifying that closed future is honest
+    only when each embedded state that actually branches is witnessed by hidden
+    values that recur, with consistent microstate successors.
+    """
+    rows = reading.rows
+    if len(rows) < 2:
+        return
+    embedded = [(ev, r0, r1) for _t, ev, _eh, r0, r1, _a, _w in rows]
+    hids = [eh for _t, _ev, eh, _r0, _r1, _a, _w in rows]
+    micro = [(ev, eh, r0, r1) for _t, ev, eh, r0, r1, _a, _w in rows]
+    emb_succ: dict[tuple[int, ...], set[tuple[int, ...]]] = {}
+    for cur, nxt in zip(embedded, embedded[1:]):
+        emb_succ.setdefault(cur, set()).add(nxt)
+    hid_counts = {h: hids.count(h) for h in set(hids)}
+    micro_succ: dict[tuple[int, ...], set[tuple[int, ...]]] = {}
+    for cur, nxt in zip(micro, micro[1:]):
+        micro_succ.setdefault(cur, set()).add(nxt)
+    for idx, emb_state in enumerate(embedded[:-1]):
+        if len(emb_succ.get(emb_state, ())) < 2:
+            continue
+        if hid_counts[hids[idx]] < 2:
+            raise Refusal(
+                "REFUSED_DEGENERATE_GEOMETRY",
+                "HasOpenFuture on microstate cannot certify determinism: embedded "
+                "branching is not witnessed by recurrent hidden-state values",
+            )
+        if len(micro_succ.get(micro[idx], ())) != 1:
+            raise Refusal(
+                "REFUSED_DEGENERATE_GEOMETRY",
+                "HasOpenFuture on microstate cannot certify determinism: branching "
+                "witnesses lack consistent microstate transitions",
+            )
+
+
 def _eval_agent_probe(probe: AgentProbe, reading: AgentReading) -> object:
     if isinstance(probe, HasOpenFuture):
         if reading.frame.kind == "microstate":
@@ -249,7 +302,17 @@ def _eval_agent_probe(probe: AgentProbe, reading: AgentReading) -> object:
         succ: dict[tuple[int, ...], set[tuple[int, ...]]] = {}
         for s_cur, s_nxt in zip(states, states[1:]):
             succ.setdefault(s_cur, set()).add(s_nxt)
-        return any(len(nxts) >= 2 for nxts in succ.values())
+        open_future = any(len(nxts) >= 2 for nxts in succ.values())
+        if reading.frame.kind == "microstate":
+            if states and all(states.count(s) == 1 for s in set(states)):
+                raise Refusal(
+                    "REFUSED_DEGENERATE_GEOMETRY",
+                    "HasOpenFuture on microstate requires at least one recurrent state; "
+                    "a clock-valued hidden column cannot certify determinism",
+                )
+            if not open_future:
+                _require_recurrent_branching_witnesses(reading)
+        return open_future
 
     if isinstance(probe, DedicatedSlotTracksSignal):
         if reading.frame.kind != "internal_policy":
@@ -296,7 +359,6 @@ class AgentFrameEngine(GraphKernel):
     _READING_TYPE = AgentReading
     _SHIFT_TYPE = AgentShift
     _PROJ_TYPE = AgentProjection
-    _CHECK_PROJECTIONS_IN_EVAL = True
 
     def _apply_shift(self, op: BitGaugeShiftOp, reading: AgentReading, target_frame: AgentFrame) -> AgentReading:
         return _apply_agent_shift(op, reading, target_frame)

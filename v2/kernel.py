@@ -114,7 +114,6 @@ class GraphKernel:
     _SHIFT_TYPE: type | None = None
     _PROJ_TYPE: type | None = None
     _SPAN_TYPE: type | None = None
-    _CHECK_PROJECTIONS_IN_EVAL: bool = False
 
     def __init__(self) -> None:
         self._frames: dict[str, Any] = {}
@@ -122,7 +121,6 @@ class GraphKernel:
         self._shifts: dict[tuple[str, str], Any] = {}
         self._projections: dict[tuple[str, str], Any] = {}
         self._spans: dict[tuple[str, str], Any] = {}
-        self._demoted: dict[tuple[Any, str], str] = {}
 
     # --- Domain hooks (overridden cleanly by each domain subclass) ---
     def _validate_shift(self, shift: Any, f_src: Any, f_tgt: Any) -> None:
@@ -245,10 +243,62 @@ class GraphKernel:
                     seen[b] = rb
                     queue.append(b)
 
+        self._assert_component_stored_consistency(candidate_edges, shift.source)
+
         self._shifts[(shift.source, shift.target)] = shift
         self._shifts[(shift.target, shift.source)] = rev
         if shift.target not in self._readings:
             self._readings[shift.target] = y
+
+    def _component_frames(self, edges: dict[tuple[str, str], Any], start: str) -> set[str]:
+        found: set[str] = set()
+        todo = [start]
+        while todo:
+            u = todo.pop()
+            if u in found:
+                continue
+            found.add(u)
+            for (a, b) in edges:
+                if a == u and b not in found:
+                    todo.append(b)
+        return found
+
+    def _assert_component_stored_consistency(self, edges: dict[tuple[str, str], Any], start: str) -> None:
+        """Reject sibling drift: every stored reading in the component must agree within epsilon
+        after transporting every other stored reading along verified shift edges."""
+        component = self._component_frames(edges, start)
+        stored = [name for name in component if name in self._readings]
+        for src in stored:
+            seen: dict[str, Any] = {src: self._readings[src]}
+            queue: list[str] = [src]
+            while queue:
+                u = queue.pop(0)
+                ru = seen[u]
+                for (a, b), edge in edges.items():
+                    if a != u:
+                        continue
+                    fb = self._frames[b]
+                    rb = self._apply_shift(edge.forward, ru, fb)
+                    if b in seen:
+                        cyc_err = self._diff(rb, seen[b])
+                        if not (cyc_err <= fb.epsilon):
+                            raise Refusal(
+                                "REFUSED_CYCLE_BROKEN",
+                                f"stored-reading path inconsistency at '{b}': "
+                                f"max_err={cyc_err:.3e} > eps={fb.epsilon:.3e}",
+                            )
+                    else:
+                        if b in self._readings:
+                            stored_err = self._diff(rb, self._readings[b])
+                            if not (stored_err <= fb.epsilon):
+                                raise Refusal(
+                                    "REFUSED_READING_MISMATCH",
+                                    f"stored reading in '{src}' disagrees with stored reading in '{b}': "
+                                    f"max_err={stored_err:.3e} > eps={fb.epsilon:.3e}",
+                                )
+                        # Keep the transported value so sibling drift accumulates across hops.
+                        seen[b] = rb
+                        queue.append(b)
 
     def _validate_shift_pre(self, shift: Any) -> None:
         pass
@@ -318,6 +368,21 @@ class GraphKernel:
         self._spans[(span.frame_b, span.frame_a)] = self._reverse_span(span)
 
     # --- Probe evaluation & FrameArtifact import guard ---
+    def _reading_for_eval(self, frame_name: str, transported: Any) -> Any:
+        """Prefer the registered reading after empirically checking it against the transported reading."""
+        if frame_name not in self._readings:
+            return transported
+        stored = self._readings[frame_name]
+        err = self._diff(transported, stored)
+        eps = self._frames[frame_name].epsilon
+        if not (err <= eps):
+            raise Refusal(
+                "REFUSED_READING_MISMATCH",
+                f"transported reading disagrees with registered reading in '{frame_name}': "
+                f"max_err={err:.3e} > eps={eps:.3e}",
+            )
+        return stored
+
     def evaluate_probe(self, probe: Any, start_frame: str) -> Verdict:
         if start_frame not in self._readings:
             raise Refusal("REFUSED_UNKNOWN_FRAME", f"no reading in frame '{start_frame}'")
@@ -327,6 +392,19 @@ class GraphKernel:
         visited: dict[str, Any] = {start_frame: base_r}
         queue: list[str] = [start_frame]
         tested: list[str] = []
+        seen_edges: set[tuple[str, str, str]] = set()
+
+        def _note_edge(kind: str, a: str, b: str, name: str) -> None:
+            key = (kind, a, b) if a <= b else (kind, b, a)
+            if key not in seen_edges:
+                seen_edges.add(key)
+                tested.append(name)
+
+        def _artifact(broken_by: str, target: str, other_val: object) -> Verdict:
+            return Verdict("FRAME_ARTIFACT", {
+                "valid_in": start_frame, "broken_by": broken_by, "target_frame": target,
+                "value_in_frame": base_val, "value_after_transform": other_val,
+            }, _seal=_ENGINE_SEAL)
 
         while queue:
             cur = queue.pop(0)
@@ -334,18 +412,23 @@ class GraphKernel:
             for (src, tgt), shift in self._shifts.items():
                 if src != cur:
                     continue
-                nxt_r = self._apply_shift(shift.forward, cur_r, self._frames[tgt])
+                transported = self._apply_shift(shift.forward, cur_r, self._frames[tgt])
+                nxt_r = self._reading_for_eval(tgt, transported)
                 nxt_val = self._eval_probe(probe, nxt_r)
+                if tgt in self._readings:
+                    transported_val = self._eval_probe(probe, transported)
+                    tol_reg = self._frames[tgt].epsilon
+                    if not self._probe_equal(transported_val, nxt_val, tol_reg):
+                        raise Refusal(
+                            "REFUSED_READING_MISMATCH",
+                            f"probe disagrees between transported and registered readings in '{tgt}'",
+                        )
                 tol = max(base_r.frame.epsilon, self._frames[tgt].epsilon)
+                _note_edge("shift", src, tgt, shift.name)
                 if not self._probe_equal(base_val, nxt_val, tol):
-                    self._demoted[(probe, start_frame)] = shift.name
-                    return Verdict("FRAME_ARTIFACT", {
-                        "valid_in": start_frame, "broken_by": shift.name, "target_frame": tgt,
-                        "value_in_frame": base_val, "value_after_transform": nxt_val,
-                    }, _seal=_ENGINE_SEAL)
+                    return _artifact(shift.name, tgt, nxt_val)
                 if tgt not in visited:
                     visited[tgt] = nxt_r
-                    tested.append(shift.name)
                     queue.append(tgt)
 
             for (src, tgt), span in self._spans.items():
@@ -354,25 +437,21 @@ class GraphKernel:
                 nxt_r = self._readings[tgt]
                 nxt_val = self._eval_probe(probe, nxt_r)
                 tol = max(base_r.frame.epsilon, self._frames[tgt].epsilon)
+                _note_edge("span", src, tgt, span.name)
                 if not self._probe_equal(base_val, nxt_val, tol):
-                    self._demoted[(probe, start_frame)] = span.name
-                    return Verdict("FRAME_ARTIFACT", {
-                        "valid_in": start_frame, "broken_by": span.name, "target_frame": tgt,
-                        "value_in_frame": base_val, "value_after_transform": nxt_val,
-                    }, _seal=_ENGINE_SEAL)
+                    return _artifact(span.name, tgt, nxt_val)
                 if tgt not in visited:
                     visited[tgt] = nxt_r
-                    tested.append(span.name)
                     queue.append(tgt)
 
-        if self._CHECK_PROJECTIONS_IN_EVAL:
+        if self._PROJ_TYPE is not None:
             for (src, tgt), proj in self._projections.items():
                 pair: tuple[str, str, Any] | None = None
                 if src == start_frame and tgt in self._readings:
                     try:
                         pr = self._apply_proj(proj.op, base_r, self._frames[tgt])
                         if self._diff(pr, self._readings[tgt]) <= self._frames[tgt].epsilon:
-                            pair = (proj.name, tgt, pr)
+                            pair = (proj.name, tgt, self._readings[tgt])
                     except Refusal as r:
                         if r.code != "REFUSED_UNSUPPORTED_OP":
                             raise
@@ -393,14 +472,10 @@ class GraphKernel:
                             raise
                         continue
                     tol = max(base_r.frame.epsilon, other_r.frame.epsilon)
+                    _note_edge("proj", start_frame, other, pname)
                     if not self._probe_equal(base_val, other_val, tol):
-                        self._demoted[(probe, start_frame)] = pname
-                        return Verdict("FRAME_ARTIFACT", {
-                            "valid_in": start_frame, "broken_by": pname, "target_frame": other,
-                            "value_in_frame": base_val, "value_after_transform": other_val,
-                        }, _seal=_ENGINE_SEAL)
+                        return _artifact(pname, other, other_val)
                     visited[other] = other_r
-                    tested.append(pname)
 
         if not tested:
             return Verdict("UNCONTESTED", {"frame": start_frame, "value": base_val}, _seal=_ENGINE_SEAL)

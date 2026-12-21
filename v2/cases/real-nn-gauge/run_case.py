@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Real-data neural-network orthogonal gauge case study for Reality v2.
+"""Real-data linear residual-subspace SO(2) gauge case study for Reality v2.
 
-Trains a real 2-layer neural network in pure Python stdlib on the official UCI
-Iris dataset (150 real botanical measurements, SHA-256 pinned in source/iris.data),
-applies an exact orthogonal weight symmetry Q(theta) in SO(2) that leaves every
-prediction identical to < 1e-13 across all 150 flowers, and feeds the resulting
-activation tables directly into unmodified v2/reality_v2.py:
+Trains a deterministic 2-layer *linear* map in pure Python stdlib on the official
+UCI Iris dataset (150 real botanical measurements, SHA-256 pinned in
+source/iris.data): h = W1 x + b1 in R^2, y_hat = w2^T h + b2. There is no ReLU
+or other nonlinearity; the hidden layer is an exact linear factorization of the
+standardized 4-D botanical features. An orthogonal weight symmetry Q(theta) in
+SO(2) leaves every prediction identical to < 1e-13 across all 150 flowers, and
+the resulting activation tables are fed directly into unmodified
+v2/reality_v2.py:
 
   1. Single-neuron probe h0 (claimed "setosa neuron", 150/150 accuracy in Standard Basis)
      -> FRAME-ARTIFACT (exit 14) under Q(theta)
@@ -15,9 +18,12 @@ activation tables directly into unmodified v2/reality_v2.py:
   3. Hidden-layer L2 norm probe sqrt(add(mul(h0,h0),mul(h1,h1)))
      -> REFUSED condition=probe-is-invariant (exit 3) on verify-proof
      -> INVARIANT-UNDER (exit 16) on check-probe
-  4. undermine-transform is refused (exit 3, condition=non-boolean-probe), leaving
-     the Standard-Basis foundation intact (impact undermined=no) and the downstream
-     interpretability measure HOLDS (exit 0, matching=150 rows=150).
+  4. undermine-transform demotes only the h0 series claim to VALID-LOCAL-ONLY
+     (exit 19), leaving the Standard-Basis foundation intact (impact
+     undermined=no) and the downstream interpretability measure HOLDS
+     (exit 0, matching=150 rows=150). After demotion, check-probe of h0
+     returns VALID-LOCAL-ONLY while the invariant logit probe stays
+     INVARIANT-UNDER.
 
 Zero edits to v2/kernel.py or v2/reality_v2.py. Pure Python stdlib + ssh-keygen.
 """
@@ -76,7 +82,7 @@ def load_iris(path: Path) -> tuple[list[list[float]], list[float], list[str]]:
 def train_two_layer_net(
     xs: list[list[float]], ys: list[float]
 ) -> tuple[list[list[float]], list[float], list[float], float]:
-    """Deterministic full-batch GD for 2-layer network: h = W1 x + b1 (R^2), y_hat = w2^T h + b2."""
+    """Deterministic full-batch GD for a 2-layer *linear* map: h = W1 x + b1 (R^2), y_hat = w2^T h + b2."""
     # Fixed deterministic initial weights (no RNG needed)
     w1 = [
         [0.25, -0.15, 0.30, -0.20],
@@ -189,7 +195,7 @@ def ssh_sign(key_path: Path, namespace: str, doc: str, work: Path, tag: str) -> 
 
 
 def main() -> int:
-    print("REAL-DATA CASE 1: Neural-Network Orthogonal Gauge Symmetry (UCI Iris)")
+    print("REAL-DATA CASE 1: Linear Residual-Subspace SO(2) Gauge Symmetry (UCI Iris)")
     print(f"Source: {IRIS_PATH.relative_to(V2_DIR)} (sha256={IRIS_SHA256[:16]}...)")
 
     xs, ys, species = load_iris(IRIS_PATH)
@@ -211,7 +217,7 @@ def main() -> int:
     max_pred_diff = max(abs(a[2] - b[2]) for a, b in zip(std_out, rot_out))
     max_h0_diff = max(abs(a[0] - b[0]) for a, b in zip(std_out, rot_out))
 
-    print(f"  Trained 2-layer NN on 150 real Iris flowers: accuracy = {std_acc}/150")
+    print(f"  Trained 2-layer linear map on 150 real Iris flowers: accuracy = {std_acc}/150")
     print(f"  After exact SO(2) weight rotation (theta={theta} rad):")
     print(f"    network accuracy = {rot_acc}/150, max |y_hat' - y_hat| = {max_pred_diff:.3e}")
     print(f"    neuron h0 > 0 match: Standard Basis = {neuron0_std_acc}/150, Rotated Basis = {neuron0_rot_acc}/150")
@@ -390,7 +396,7 @@ def main() -> int:
             rc, out = run_cli("check-probe", str(ledger), str(qpath))
             checks.append((qname, rc == exp_rc and exp_tok in out, f"rc={rc} {out}"))
 
-        # 6. Non-boolean probe on symmetric orthogonal rotation CANNOT undermine whole foundation
+        # 6. Empirically verified FRAME-ARTIFACT demotes only the h0 claim
         sig_u = ssh_sign(key_paths["reality-transform-1"], "reality-transform-1", p_h0_doc, work, "undermine_std")
         rc, out = run_cli(
             "undermine-transform",
@@ -401,7 +407,19 @@ def main() -> int:
             str(std_tsv),
             str(rot_tsv),
         )
-        checks.append(("undermine_standard_basis_refused", rc == 3 and "condition=non-boolean-probe" in out, f"rc={rc} {out}"))
+        checks.append(("demote_h0_claim_valid_local_only", rc == 19 and "outcome=VALID-LOCAL-ONLY" in out, f"rc={rc} {out}"))
+
+        q_h0 = work / "check_probe_h0_after.query"
+        q_h0.write_bytes(f"reality 2\nprobe-query\nfoundation sha256 {fid_std}\nprobe expr series h0\n".encode("ascii"))
+        rc, out = run_cli("check-probe", str(ledger), str(q_h0))
+        checks.append(("check_probe_h0_after_demotion", rc == 19 and "outcome=VALID-LOCAL-ONLY" in out, f"rc={rc} {out}"))
+
+        q_logit = work / "check_probe_logit_after.query"
+        q_logit.write_bytes(
+            f"reality 2\nprobe-query\nfoundation sha256 {fid_std}\nprobe expr series add(mul(w0,h0),mul(w1,h1))\n".encode("ascii")
+        )
+        rc, out = run_cli("check-probe", str(ledger), str(q_logit))
+        checks.append(("check_probe_logit_still_invariant", rc == 16 and "outcome=INVARIANT-UNDER" in out, f"rc={rc} {out}"))
 
         # 7. Downstream interpretability claim remains intact (HOLDS, foundation not knocked down)
         rc, out = run_cli("check", str(ledger), str(meas_path), str(claim_tsv))

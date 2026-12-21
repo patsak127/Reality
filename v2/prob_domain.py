@@ -7,7 +7,7 @@ deterministic point vectors to raw empirical sample distributions (zero external
   - Readings store raw finite numeric samples (x_1, ..., x_n), never handwaved summary stats.
   - Distance between distributions uses exact 1D Wasserstein-1 (earth mover's) distance W_1,
     and model comparison against noisy observations accounts for exact sampling uncertainty
-    (z_{alpha/2} * SE + epsilon) — so underpowered samples honestly return UNDERDETERMINED!
+    (z_{alpha/2} * two-sample SE + epsilon) — so underpowered samples honestly return UNDERDETERMINED!
   - Taking the arithmetic mean is exposed as an explicit LossyProjection (discards variance & tails).
 
 Four empirical proofs built directly on kernel.GraphKernel:
@@ -128,8 +128,107 @@ def _two_sided_z_crit(alpha: float) -> float:
     return 0.5 * (lo + hi)
 
 
+def _log_gamma(z: float) -> float:
+    return math.lgamma(z)
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    """Continued fraction for the incomplete beta function (modified Lentz)."""
+    max_iter = 200
+    eps = 3.0e-14
+    fpmin = 1.0e-300
+    qab = a + b
+    qap = a + 1.0
+    qam = a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < fpmin:
+        d = fpmin
+    d = 1.0 / d
+    h = d
+    for m in range(1, max_iter + 1):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < eps:
+            return h
+    raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "incomplete-beta continued fraction failed to converge")
+
+
+def _reg_inc_beta(a: float, b: float, x: float) -> float:
+    """Regularized incomplete beta I_x(a, b) via continued fraction."""
+    if not (math.isfinite(a) and math.isfinite(b) and math.isfinite(x)):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite argument in incomplete beta")
+    if a <= 0.0 or b <= 0.0:
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "incomplete beta requires positive parameters")
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    ln_front = _log_gamma(a + b) - _log_gamma(a) - _log_gamma(b) + a * math.log(x) + b * math.log(1.0 - x)
+    if ln_front < -745.0:
+        front = 0.0
+    else:
+        front = math.exp(ln_front)
+    if x < (a + 1.0) / (a + b + 2.0):
+        val = front * _betacf(a, b, x) / a
+    else:
+        val = 1.0 - front * _betacf(b, a, 1.0 - x) / b
+    if not math.isfinite(val):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite incomplete beta")
+    return min(1.0, max(0.0, val))
+
+
+def _student_t_two_tailed_p(t_stat: float, df: float) -> float:
+    """Exact two-tailed Student-t p-value using the regularized incomplete beta."""
+    if not (math.isfinite(t_stat) and math.isfinite(df)) or df <= 0.0:
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "Student-t requires finite t and df > 0")
+    t_abs = abs(t_stat)
+    x = df / (df + t_abs * t_abs)
+    p = _reg_inc_beta(0.5 * df, 0.5, x)
+    if not math.isfinite(p):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite Student-t p-value")
+    return min(1.0, max(0.0, p))
+
+
+def _welch_df(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    va, vb = _sample_var(a), _sample_var(b)
+    na, nb = len(a), len(b)
+    se2_a = va / na
+    se2_b = vb / nb
+    num = (se2_a + se2_b) ** 2
+    den = 0.0
+    if na > 1:
+        den += (se2_a ** 2) / (na - 1)
+    if nb > 1:
+        den += (se2_b ** 2) / (nb - 1)
+    if den == 0.0:
+        return float(min(na, nb) - 1)
+    df = num / den
+    if not math.isfinite(df) or df <= 0.0:
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite Welch degrees of freedom")
+    return df
+
+
 def _welch_p_value(a: tuple[float, ...], b: tuple[float, ...]) -> float:
-    """Two-sided normal approximation with small-df conservatism factor (not exact Student-t CDF)."""
+    """Exact two-sided Welch Student-t p-value (stdlib incomplete beta; no normal approximation)."""
     se = math.hypot(_se(a), _se(b))
     diff = abs(_mean(a) - _mean(b))
     if not (math.isfinite(se) and math.isfinite(diff)):
@@ -137,12 +236,45 @@ def _welch_p_value(a: tuple[float, ...], b: tuple[float, ...]) -> float:
     if se == 0.0:
         return 0.0 if diff > 0.0 else 1.0
     t_stat = diff / se
-    df = min(len(a), len(b)) - 1
-    if df < 30:
-        t_stat = t_stat * math.sqrt(df / (df + 2.0))
     if not math.isfinite(t_stat):
         raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite t-statistic in Welch test")
-    return math.erfc(t_stat / math.sqrt(2.0))
+    return _student_t_two_tailed_p(t_stat, _welch_df(a, b))
+
+
+def _mcnemar_exact_p_value(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    """Exact two-sided McNemar / binomial test on paired binary outcomes."""
+    if len(a) != len(b) or len(a) < 2:
+        raise Refusal("REFUSED_BAD_SCHEMA", "McNemar requires paired samples of equal length >= 2")
+    n01 = n10 = 0
+    for x, y in zip(a, b):
+        if x not in (0.0, 1.0) or y not in (0.0, 1.0):
+            raise Refusal("REFUSED_BAD_SCHEMA", "McNemar requires paired binary 0/1 outcomes")
+        if x == 1.0 and y == 0.0:
+            n10 += 1
+        elif x == 0.0 and y == 1.0:
+            n01 += 1
+    n = n01 + n10
+    if n == 0:
+        return 1.0
+    k = min(n01, n10)
+    # two-sided exact binomial test at p=0.5, computed in log-space so n>=1024
+    # cannot overflow `2 ** n` when converting the tail to float.
+    if k * 2 >= n:
+        return 1.0
+    log_terms = [
+        math.lgamma(n + 1) - math.lgamma(i + 1) - math.lgamma(n - i + 1) - n * math.log(2.0)
+        for i in range(k + 1)
+    ]
+    peak = max(log_terms)
+    log_tail = peak + math.log(math.fsum(math.exp(term - peak) for term in log_terms))
+    log_p = log_tail + math.log(2.0)
+    if log_p >= 0.0:
+        p = 1.0
+    else:
+        p = math.exp(log_p)
+    if not math.isfinite(p):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite McNemar p-value")
+    return min(1.0, max(0.0, p))
 
 
 # ---------------------------------------------------------------------------
@@ -313,7 +445,14 @@ class StatisticallyBeats:
     entity_b: str
 
 
-DistProbe = Union[MeanBeats, MedianBeats, TailQuantileExceeds, StatisticallyBeats]
+@dataclass(frozen=True)
+class PairedStatisticallyBeats:
+    """Paired binary McNemar test on aligned 0/1 outcomes: 'A_BEATS_B' | 'B_BEATS_A' | 'TIE_IN_NOISE'."""
+    entity_a: str
+    entity_b: str
+
+
+DistProbe = Union[MeanBeats, MedianBeats, TailQuantileExceeds, StatisticallyBeats, PairedStatisticallyBeats]
 
 
 def _apply_dist_shift(op: DistShiftOp, reading: DistReading, target_frame: DistFrame) -> DistReading:
@@ -378,6 +517,17 @@ def _eval_dist_probe(probe: DistProbe, reading: DistReading) -> object:
             raise Refusal("REFUSED_BAD_SCHEMA", "StatisticallyBeats requires distinct entities")
         sa, sb = reading.samples(probe.entity_a), reading.samples(probe.entity_b)
         p_val = _welch_p_value(sa, sb)
+        diff = _mean(sa) - _mean(sb)
+        if p_val <= reading.frame.alpha and abs(diff) > eps:
+            return "A_BEATS_B" if diff > 0.0 else "B_BEATS_A"
+        return "TIE_IN_NOISE"
+    if isinstance(probe, PairedStatisticallyBeats):
+        if reading.frame.kind != "samples":
+            raise Refusal("REFUSED_UNSUPPORTED_OP", "PairedStatisticallyBeats requires 'samples' frame")
+        if probe.entity_a == probe.entity_b:
+            raise Refusal("REFUSED_BAD_SCHEMA", "PairedStatisticallyBeats requires distinct entities")
+        sa, sb = reading.samples(probe.entity_a), reading.samples(probe.entity_b)
+        p_val = _mcnemar_exact_p_value(sa, sb)
         diff = _mean(sa) - _mean(sb)
         if p_val <= reading.frame.alpha and abs(diff) > eps:
             return "A_BEATS_B" if diff > 0.0 else "B_BEATS_A"
@@ -448,14 +598,19 @@ class DistEngine(GraphKernel):
                 raise Refusal("REFUSED_UNKNOWN_FRAME", f"no reading in '{model}'")
             proj = self._projections[(model, observed_frame)]
             pred = self._apply_proj(proj.op, self._readings[model], obs.frame)
-            # Maximum standardized gap across entities against finite-sample CI + epsilon
+            # Distribution-sensitive residual: exact 1D Wasserstein vs a two-sample
+            # sampling band. Observed scale sets the width; both n_obs and n_cand
+            # enter the SE. Candidate spread cannot inflate the band, so a bimodal
+            # mismatch is still rejected even at equal means.
             worst_excess = 0.0
             for ent in obs.frame.entities:
                 osamp, psamp = obs.samples(ent), pred.samples(ent)
-                gap = abs(_mean(psamp) - _mean(osamp))
-                se_tot = math.hypot(_se(osamp), _se(psamp))
-                band = z_crit * se_tot + obs.frame.epsilon
-                if not (math.isfinite(gap) and math.isfinite(se_tot) and math.isfinite(band)):
+                gap = _wasserstein_1d(psamp, osamp)
+                n_obs, n_cand = len(osamp), len(psamp)
+                sd_obs = _se(osamp) * math.sqrt(n_obs)
+                se_two = sd_obs * math.sqrt((1.0 / n_obs) + (1.0 / n_cand))
+                band = z_crit * se_two + obs.frame.epsilon
+                if not (math.isfinite(gap) and math.isfinite(band) and math.isfinite(se_two)):
                     raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite band in compare_models_at")
                 excess = max(0.0, gap - band)
                 if excess > worst_excess:
@@ -525,8 +680,8 @@ def run_prob_proof() -> None:
     f_obs_large = DistFrame("Obs_Large_N2000", "samples", ("Y",), "prob", epsilon=0.005, alpha=0.05)
     for fr in (f_ma, f_mb, f_obs_small, f_obs_large):
         eng.register_frame(fr)
-    eng.add_reading(DistReading(f_ma, {"Y": (0.50, 0.50)}))
-    eng.add_reading(DistReading(f_mb, {"Y": (0.56, 0.56)}))
+    eng.add_reading(DistReading(f_ma, {"Y": _det_noisy_samples(0.50, 0.35, 200)}))
+    eng.add_reading(DistReading(f_mb, {"Y": _det_noisy_samples(0.56, 0.35, 200)}))
     eng.add_reading(DistReading(f_obs_small, {"Y": _det_noisy_samples(0.50, 0.35, 12)}))
     eng.add_reading(DistReading(f_obs_large, {"Y": _det_noisy_samples(0.50, 0.35, 2000)}))
     for obs_name in ("Obs_Small_N12", "Obs_Large_N2000"):

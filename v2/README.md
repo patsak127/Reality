@@ -1,21 +1,22 @@
 Reality v2 is standalone (v1 files archived under tag `v1-archive`; the 8 data tables v2 uses live under `v2/tables/`).
 
-All output lines are strictly closed through `state()` in `v2/reality_v2.py` (1,745 lines; zero prose parsed or echoed). Hardening enforces:
-- Probe frame-dependence vs. foundation undermining: `verify-proof` reports `FRAME-ARTIFACT` (exit 14) for frame-dependent probes; `undermine-transform` refuses symmetric invertible shifts/spans (`symmetric-morphism`) and non-boolean probes (`non-boolean-probe`), allowing whole-foundation undermining only for byte-verified asymmetric `embedded-projection` (`microstate -> embedded`) with a boolean `True -> False` probe.
-- Fail-closed replay: `undermine` (witness blobs), `transform-undermine`, and `shift-adoption` store backing bytes under `ledger/blobs/` and fail closed with `LEDGER-UNREADABLE` (exit 6: `blob-unreadable` or `replay-failed`) on missing/corrupted blobs or replay errors.
-- Per-key SSH namespace pinning: `ledger/adopters` must explicitly restrict every active key line with `namespaces="..."` over the five declared namespaces (`adopters-unpinned`, exit 6).
-- Prefix-graph sequential shift replay, `_seed_pair()` metadata equality checks, F12 rule propagation in `_parse_float()`, and finite/overflow guards across the domain engines.
+All output lines are strictly closed through `state()` in `v2/reality_v2.py` (1,949 lines; zero prose parsed or echoed). Hardening enforces:
+- Unified custody: `verify-proof` reports `FRAME-ARTIFACT` (exit 14) for frame-dependent probes; `undermine-transform` demotes that specific claim on `source-foundation` to `VALID-LOCAL-ONLY` (exit 19) and blocks cross-frame citation. Whole-foundation undermining remains reserved for empirically verified `share-agrees` contradictions via `undermine`. Unrelated empirical measurements on the same foundation stay `HOLDS`.
+- Fail-closed replay: `ledger/log` is hash-chained (`prev_hash` / `entry_hash`). The local chain detects accidental corruption and naive deletion, insertion, reordering, or silent edits that do not recompute the hashes. Tail truncation, or a full unkeyed rehash by a writer of `ledger/log`, is not detected by that chain alone; stopping those writer attacks requires an external tip anchor. `undermine` (witness blobs), `transform-undermine`, and `shift-adoption` store backing bytes under `ledger/blobs/` and fail closed with `LEDGER-UNREADABLE` (exit 6: `hash-chain-broken`, `signature-unverified`, `blob-unreadable`, `replay-failed`, or `log-line-not-a-record`) on missing/corrupted blobs, forged signatures, unknown kinds, or replay errors.
+- Per-key SSH namespace pinning: `ledger/adopters` must explicitly restrict every active key line with quoted `namespaces="..."` over the five declared namespaces (`adopters-unpinned`, exit 6). Unquoted `namespaces=` options and wildcard principals (`*`, `?`, `[`, or any non-literal identity) are rejected up front.
+- Kernel graph checks: `check-probe` selects the engine that matches the probe type; sibling frames in one connected component cannot drift past epsilon; `transforms=` counts every verified shift/span/projection edge, including cycle-closing edges.
+- Prefix-graph sequential shift replay, `_seed_pair()` metadata equality checks, F12 rule propagation in `_parse_float()`, per-frame `epsilon src [tgt]`, optional `alpha` (including `check-probe` query `alpha` for `dist-stat-beats` / `dist-paired-beats`), and finite/overflow guards across the domain engines.
 
-Runs on one shared kernel (`v2/kernel.py`, 433 lines) with three morphisms (`InvertibleShift`, `LossyProjection`, `EquivalenceSpan`) across 5 domains (NASA/JPL orbits + Lorentz boost, Apple GSM-Symbolic + Nov 2026 SWE-bench, agent-vs-observer gauge shifts + partial observation, a closed math expression AST, and raw-sample probability distributions).
+Runs on one shared kernel (`v2/kernel.py`, 508 lines) with three morphisms (`InvertibleShift`, `LossyProjection`, `EquivalenceSpan`) across 5 domains (NASA/JPL orbits + Lorentz boost, Apple GSM-Symbolic + Nov 2026 SWE-bench, agent-vs-observer gauge shifts + partial observation, a closed math expression AST, and raw-sample probability distributions).
 
 How to run it:
 
     python3 v2/run_v2_demo.py
     python3 -m unittest discover -s v2 -t v2
 
-Real-data cases (UCI Iris neural-network gauge + 2026 SWE-bench Verified 500-issue audit):
+Real-data cases (UCI Iris linear residual-subspace SO(2) gauge + 2026 SWE-bench Verified 500-issue audit):
 
     python3 v2/cases/real-nn-gauge/run_case.py
     python3 v2/cases/swebench-2026-dist/run_case.py
 
-See `v2/SPEC.md` for the wire formats, closed vocabulary, exit codes (0-18), and explicit trust boundaries (including unverified CLI `equivalence-span` / `dist-span` task equivalence and discard tokens, placeholder CLI unit strings, normal approximation in Welch tests, and unchained `ledger/log`).
+See `v2/SPEC.md` for the wire formats, closed vocabulary, exit codes (0-19), and explicit trust boundaries (including unverified CLI `equivalence-span` / `dist-span` task equivalence and discard tokens, placeholder CLI unit strings, exact Student-t Welch tests, two-sample Wasserstein-1 model comparison, stutter-clock refusal, and the local hash-chained `ledger/log` plus the external tip-anchor requirement).

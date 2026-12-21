@@ -5,15 +5,18 @@ Closes manual-signer and replay seams under Rules F11 and F12:
   - `verify-proof` replays a 9-line ASCII `reality 2` transform-proof directly against
     the presented SHA-256-pinned TSV bytes (zero trusted bridge key) and reports
     `FRAME-ARTIFACT` (exit 14) for probe frame-dependence without modifying custody state.
-  - `undermine-transform` knocks down `source-foundation` ONLY for genuinely asymmetric
-    byte-verified lossy projections (`embedded-projection`: microstate -> embedded) with a
-    boolean probe evaluating `True` in source and `False` in target. Symmetric invertible
-    shifts (`physics_shift`, `agent_gauge`, `expr_shift`, `dist_shift`) and symmetric spans
-    (`eval_span`, `dist_span`) are refused with `symmetric-morphism`; non-boolean probes are
-    refused with `non-boolean-probe`.
-  - Every `undermine` (v1 witness), `transform-undermine`, and `shift-adoption` entry stores
-    its backing bytes under `ledger/blobs/` and is replayed fail-closed (`LEDGER-UNREADABLE`,
-    exit 6) on missing/corrupted blobs or replay errors.
+  - `undermine-transform` records a claim-level demotion: an empirically verified
+    `FRAME-ARTIFACT` demotes that specific probe on `source-foundation` to `VALID-LOCAL-ONLY`
+    (exit 19) and blocks cross-frame citation, without knocking down the whole foundation or
+    tainting unrelated empirical measurements tagged on the same foundation.
+  - Whole-foundation undermining is reserved for empirically verified foundation-level
+    contradictions (`undermine` with a `share-agrees` witness that `DOES-NOT-HOLD`).
+  - Every `undermine` (v1 witness), `transform-undermine` / claim-demotion, and `shift-adoption`
+    entry stores its backing bytes under `ledger/blobs/` and is replayed fail-closed
+    (`LEDGER-UNREADABLE`, exit 6) on missing/corrupted blobs or replay errors.
+  - `ledger/log` is hash-chained (`prev_hash` / `entry_hash`). Naive deletion, insertion,
+    reordering, or silent edits without recomputing the chain fail closed. Tail truncation
+    or a full unkeyed rehash by a writer of `ledger/log` is outside that local check.
   - `ledger/adopters` must explicitly pin every active key with `namespaces="..."` restricted
     to the five declared SSH namespaces.
 
@@ -22,6 +25,7 @@ Every output line is strictly closed through state(). No prose is parsed or echo
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import math
@@ -30,8 +34,9 @@ import re
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 
 import domain_agent_observer as A
 import domain_ai_eval as E
@@ -51,14 +56,12 @@ ALL_NAMESPACES = (
     TRANSFORM_NAMESPACE,
     SHIFT_NAMESPACE,
 )
-ASYMMETRIC_MORPHISMS = ("agent_projection",)
-
 CODES = {
     "HOLDS": 0, "DOES-NOT-HOLD": 1, "NOT-CHECKED": 2, "REFUSED": 3, "NOT-RUN": 4,
     "NOT-RECORDED": 5, "LEDGER-UNREADABLE": 6, "FAILED": 7, "PROPOSED": 8, "ADOPTED": 9,
     "NOT-DELIVERED": 10, "UNDERMINED": 11, "HOLDS-UNDERMINED": 12, "IMPACT": 13,
     "FRAME-ARTIFACT": 14, "UNCONTESTED": 15, "INVARIANT-UNDER": 16,
-    "UNDERDETERMINED": 17, "PROJECTION-FAILED": 18,
+    "UNDERDETERMINED": 17, "PROJECTION-FAILED": 18, "VALID-LOCAL-ONLY": 19,
 }
 KINDS = tuple(CODES) + ("DEPENDS",)
 RULES = ("F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12")
@@ -83,9 +86,9 @@ CONDITIONS = (
     "proof-file-unreadable", "proof-not-presented", "bad-vector-table",
     "table-not-tagged", "transform-refused", "probe-is-invariant",
     "probe-uncontested", "claim-not-true-in-source", "direction-not-broken",
-    "symmetric-morphism", "non-boolean-probe",
     # Fail-closed replay & adopters isolation
     "blob-unreadable", "replay-failed", "adopters-unpinned",
+    "hash-chain-broken", "signature-unverified",
     # Rule F12 (multi-hop shift graph + model comparison)
     "not-a-shift-edge-line", "not-a-probe-query-line", "not-a-model-comparison-line",
     "not-an-observed-table-line", "not-a-candidate-table-line", "bad-projection-line",
@@ -106,6 +109,11 @@ SLOTS = (
     "foundations", "measures", "frames", "transforms", "passing", "tested",
 )
 HASH = re.compile("[0-9a-f]{64}")
+GENESIS_HASH = "0" * 64
+KNOWN_KINDS = (
+    "proposal", "adoption", "check",
+    "foundation-adoption", "tag", "undermine", "transform-undermine", "shift-adoption",
+)
 TOKEN = "[!-~]+"
 NUM_RE = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
 TABLE_LINE = ("F2", "table sha256 ([0-9a-f]{64})")
@@ -221,10 +229,13 @@ class TransformProof(NamedTuple):
     source_table: str
     target_table: str
     epsilon: float
+    epsilon_target: float
+    alpha: float
     morphism_kind: str  # "physics_shift" | "agent_gauge" | "agent_projection" | "eval_span"
     frame_kind: str     # "kinematic" | "spacetime" | "internal_policy" | "embedded_to_microstate" | "eval"
     spec: object        # (fwd_op, inv_op) or discards tuple
     probe: object
+    probe_line: str
 
 
 def _guard(fn):
@@ -443,6 +454,8 @@ def _parse_probe_line(probe_line: str, rule: str, line_no: int) -> object:
             raise Refusal(outcome="REFUSED", rule=rule, condition="bad-probe-line", line=line_no)
     if (m := re.fullmatch(f"probe dist-stat-beats ({TOKEN}) ({TOKEN})", probe_line)):
         return PR.StatisticallyBeats(m.group(1), m.group(2))
+    if (m := re.fullmatch(f"probe dist-paired-beats ({TOKEN}) ({TOKEN})", probe_line)):
+        return PR.PairedStatisticallyBeats(m.group(1), m.group(2))
     raise Refusal(outcome="REFUSED", rule=rule, condition="bad-probe-line", line=line_no)
 
 
@@ -519,6 +532,8 @@ class ShiftEdge(NamedTuple):
     source_table: str
     target_table: str
     epsilon: float
+    epsilon_target: float
+    alpha: float
     morphism_kind: str  # "physics_shift" | "agent_gauge"
     frame_kind: str     # "kinematic" | "spacetime" | "internal_policy"
     forward_op: object
@@ -529,29 +544,44 @@ class ProbeQuery(NamedTuple):
     text: str
     foundation: str
     probe: object
+    probe_line: str
+    alpha: float
+    alpha_specified: bool
 
 
 class ModelComparison(NamedTuple):
     text: str
     observed_table: str
     epsilon: float
+    alpha: float
     proj_kind: str       # "sky-angles" | "external-io"
     proj_op: object      # F.SkyAnglesOp | A.ExternalIOProjectionOp
     discards: tuple[str, ...]
     candidate_tables: tuple[str, ...]
 
 
-def _parse_eps_line(line: str, rule: str, line_no: int) -> float:
-    m_eps = re.fullmatch(f"epsilon ({NUM_RE})", line)
+def _parse_eps_line(line: str, rule: str, line_no: int) -> tuple[float, float]:
+    m_eps = re.fullmatch(f"epsilon ({NUM_RE})(?: ({NUM_RE}))?", line)
     if m_eps is None:
         raise Refusal(outcome="REFUSED", rule=rule, condition="bad-epsilon", line=line_no)
-    eps = _parse_float(m_eps.group(1), rule, line_no, "bad-epsilon")
-    if eps <= 0.0:
+    eps_src = _parse_float(m_eps.group(1), rule, line_no, "bad-epsilon")
+    eps_tgt = _parse_float(m_eps.group(2), rule, line_no, "bad-epsilon") if m_eps.group(2) else eps_src
+    if eps_src <= 0.0 or eps_tgt <= 0.0:
         raise Refusal(outcome="REFUSED", rule=rule, condition="bad-epsilon", line=line_no)
-    return eps
+    return eps_src, eps_tgt
 
 
-def _parse_pair_header(lines: list[str], rule: str) -> tuple[str, str, str, str, float]:
+def _parse_alpha_line(line: str, rule: str, line_no: int) -> float:
+    m_a = re.fullmatch(f"alpha ({NUM_RE})", line)
+    if m_a is None:
+        raise Refusal(outcome="REFUSED", rule=rule, condition="bad-epsilon", line=line_no)
+    alpha = _parse_float(m_a.group(1), rule, line_no, "bad-epsilon")
+    if not (0.0 < alpha < 0.5):
+        raise Refusal(outcome="REFUSED", rule=rule, condition="bad-epsilon", line=line_no)
+    return alpha
+
+
+def _parse_pair_header(lines: list[str], rule: str) -> tuple[str, str, str, str, float, float]:
     src_f = _hash_line(lines, 3, "source-foundation", rule, "not-a-source-foundation-line")
     tgt_f = _hash_line(lines, 4, "target-foundation", rule, "not-a-target-foundation-line")
     if src_f == tgt_f:
@@ -560,40 +590,59 @@ def _parse_pair_header(lines: list[str], rule: str) -> tuple[str, str, str, str,
     tgt_t = _hash_line(lines, 6, "target-table", rule, "not-a-target-table-line")
     if src_t == tgt_t:
         raise Refusal(outcome="REFUSED", rule=rule, condition="same-table", line=6)
-    return src_f, tgt_f, src_t, tgt_t, _parse_eps_line(lines[6], rule, 7)
+    eps_src, eps_tgt = _parse_eps_line(lines[6], rule, 7)
+    return src_f, tgt_f, src_t, tgt_t, eps_src, eps_tgt
 
 
 @_guard
 def parse_shift_edge(raw: bytes) -> ShiftEdge:
-    """Parse an 8-line ASCII `reality 2` shift-edge doc (Rule F12)."""
-    lines = _lines(raw, "F12", 8, 8, header="reality 2")
+    """Parse an 8-line ASCII `reality 2` shift-edge doc (Rule F12), optional trailing alpha."""
+    lines = _lines(raw, "F12", 8, 9, header="reality 2")
     if lines[1] != "shift-edge":
         raise Refusal(outcome="REFUSED", rule="F12", condition="not-a-shift-edge-line", line=2)
-    src_f, tgt_f, src_t, tgt_t, eps = _parse_pair_header(lines, "F12")
+    src_f, tgt_f, src_t, tgt_t, eps, eps_tgt = _parse_pair_header(lines, "F12")
     mkind, fkind, (fwd, inv) = _parse_invertible_shift_line(lines[7], "F12", 8)
-    return ShiftEdge("\n".join(lines) + "\n", src_f, tgt_f, src_t, tgt_t, eps, mkind, fkind, fwd, inv)
+    alpha = 0.05
+    if len(lines) == 9:
+        alpha = _parse_alpha_line(lines[8], "F12", 9)
+    return ShiftEdge("\n".join(lines) + "\n", src_f, tgt_f, src_t, tgt_t, eps, eps_tgt, alpha, mkind, fkind, fwd, inv)
 
 
 @_guard
 def parse_probe_query(raw: bytes) -> ProbeQuery:
-    """Parse a 4-line ASCII `reality 2` probe-query doc (Rule F12)."""
-    lines = _lines(raw, "F12", 4, 4, header="reality 2")
+    """Parse a 4-line ASCII `reality 2` probe-query doc (Rule F12), optional trailing alpha."""
+    lines = _lines(raw, "F12", 4, 5, header="reality 2")
     if lines[1] != "probe-query":
         raise Refusal(outcome="REFUSED", rule="F12", condition="not-a-probe-query-line", line=2)
     fid = _hash_line(lines, 3, "foundation", "F12", "not-a-foundation-line")
-    return ProbeQuery("\n".join(lines) + "\n", fid, _parse_probe_line(lines[3], "F12", 4))
+    alpha = 0.05
+    alpha_specified = False
+    if len(lines) == 5:
+        alpha = _parse_alpha_line(lines[4], "F12", 5)
+        alpha_specified = True
+    return ProbeQuery(
+        "\n".join(lines) + "\n", fid, _parse_probe_line(lines[3], "F12", 4), lines[3], alpha, alpha_specified,
+    )
 
 
 @_guard
 def parse_model_comparison(raw: bytes) -> ModelComparison:
     """Parse a `reality 2` model-comparison doc (6+ lines, Rule F12)."""
-    lines = _lines(raw, "F12", 6, 32, header="reality 2")
+    lines = _lines(raw, "F12", 6, 33, header="reality 2")
     if lines[1] != "model-comparison":
         raise Refusal(outcome="REFUSED", rule="F12", condition="not-a-model-comparison-line", line=2)
     obs_t = _hash_line(lines, 3, "observed-table", "F12", "not-an-observed-table-line")
-    eps = _parse_eps_line(lines[3], "F12", 4)
+    eps, _eps_unused = _parse_eps_line(lines[3], "F12", 4)
+    alpha = 0.05
+    proj_at = 4
+    if lines[4].startswith("alpha "):
+        alpha = _parse_alpha_line(lines[4], "F12", 5)
+        proj_at = 5
+        if len(lines) < 7:
+            raise Refusal(outcome="REFUSED", rule="F12", condition="bad-line-count")
 
-    proj_line = lines[4]
+    proj_line = lines[proj_at]
+    proj_line_no = proj_at + 1
     m_io = re.fullmatch(f"projection external-io discards ({TOKEN})", proj_line)
     m_sky = re.fullmatch(f"projection sky-angles ({TOKEN}) (.+) discards ({TOKEN})", proj_line)
     m_dmean = re.fullmatch(f"projection dist-mean discards ({TOKEN})", proj_line)
@@ -610,29 +659,31 @@ def parse_model_comparison(raw: bytes) -> ModelComparison:
         if include_vp:
             toks = toks[:-1]
         if not toks or any(re.fullmatch(TOKEN, t) is None for t in toks) or len(set(toks)) != len(toks):
-            raise Refusal(outcome="REFUSED", rule="F12", condition="bad-projection-line", line=5)
+            raise Refusal(outcome="REFUSED", rule="F12", condition="bad-projection-line", line=proj_line_no)
         proj_kind = "sky-angles"
         proj_op = F.SkyAnglesOp(obs_body, tuple(toks), include_venus_phase=include_vp)
         discards = (m_sky.group(3),)
     else:
-        raise Refusal(outcome="REFUSED", rule="F12", condition="bad-projection-line", line=5)
+        raise Refusal(outcome="REFUSED", rule="F12", condition="bad-projection-line", line=proj_line_no)
 
     cands: list[str] = []
-    for at in range(6, len(lines) + 1):
+    for at in range(proj_at + 2, len(lines) + 1):
         ch = _hash_line(lines, at, "candidate-table", "F12", "not-a-candidate-table-line")
         if ch == obs_t or ch in cands:
             raise Refusal(outcome="REFUSED", rule="F12", condition="same-table", line=at)
         cands.append(ch)
-    return ModelComparison("\n".join(lines) + "\n", obs_t, eps, proj_kind, proj_op, discards, tuple(cands))
+    if not cands:
+        raise Refusal(outcome="REFUSED", rule="F12", condition="bad-line-count")
+    return ModelComparison("\n".join(lines) + "\n", obs_t, eps, alpha, proj_kind, proj_op, discards, tuple(cands))
 
 
 @_guard
 def parse_transform_proof(raw: bytes) -> TransformProof:
     """Parse a strict 9-line ASCII `reality 2` transform-proof, or refuse under rule F11."""
-    lines = _lines(raw, "F11", 9, 9, header="reality 2")
+    lines = _lines(raw, "F11", 9, 10, header="reality 2")
     if lines[1] != "transform-proof":
         raise Refusal(outcome="REFUSED", rule="F11", condition="not-a-transform-proof-line", line=2)
-    src_f, tgt_f, src_t, tgt_t, eps = _parse_pair_header(lines, "F11")
+    src_f, tgt_f, src_t, tgt_t, eps, eps_tgt = _parse_pair_header(lines, "F11")
 
     shift_line = lines[7]
     m_emb = re.fullmatch(f"shift embedded-projection discards ({TOKEN})", shift_line)
@@ -648,7 +699,13 @@ def parse_transform_proof(raw: bytes) -> TransformProof:
         morphism_kind, frame_kind, spec = _parse_invertible_shift_line(shift_line, "F11", 8)
 
     probe = _parse_probe_line(lines[8], "F11", 9)
-    return TransformProof("\n".join(lines) + "\n", src_f, tgt_f, src_t, tgt_t, eps, morphism_kind, frame_kind, spec, probe)
+    alpha = 0.05
+    if len(lines) == 10:
+        alpha = _parse_alpha_line(lines[9], "F11", 10)
+    return TransformProof(
+        "\n".join(lines) + "\n", src_f, tgt_f, src_t, tgt_t, eps, eps_tgt, alpha,
+        morphism_kind, frame_kind, spec, probe, lines[8],
+    )
 
 
 def _tsv_rows(data: bytes, expected_header: list[str], rule: str = "F11") -> list[list[str]]:
@@ -881,31 +938,30 @@ def _seed_pair(eng: object, f_src: object, r_src: object, f_tgt: object, r_tgt: 
 
 
 def _run_frames_proof(
-    p: TransformProof, src_bytes: bytes, tgt_bytes: bytes, pid: str, *, for_undermine: bool = False
+    p: TransformProof, src_bytes: bytes, tgt_bytes: bytes, pid: str
 ) -> F.Verdict:
     """Replay any unified morphism directly from raw bytes.
 
-    For `verify-proof` (for_undermine=False), returns FRAME_ARTIFACT for probe frame-dependence
-    (enforcing True -> False orientation on boolean probes). For `undermine-transform` and ledger
-    replay (for_undermine=True), additionally requires a boolean probe and a genuinely asymmetric
-    lossy projection (`agent_projection`), refusing symmetric shifts/spans and non-boolean probes.
+    Returns FRAME_ARTIFACT for probe frame-dependence (enforcing True -> False orientation on
+    boolean probes). Claim-level demotion (`undermine-transform`) uses the same empirical check
+    for every morphism; whole-foundation undermining is not performed here.
     """
     try:
         if p.morphism_kind == "physics_shift":
             eng: object = F.FrameEngine()
             _seed_pair(eng, *_parse_vector_tsv(src_bytes, "SourceFrame", p.frame_kind, p.epsilon),
-                       *_parse_vector_tsv(tgt_bytes, "TargetFrame", p.frame_kind, p.epsilon))
+                       *_parse_vector_tsv(tgt_bytes, "TargetFrame", p.frame_kind, p.epsilon_target))
             fwd_op, inv_op = p.spec  # type: ignore[misc]
             eng.register_shift(F.InvertibleShift("T_proof", "SourceFrame", "TargetFrame", fwd_op, inv_op))  # type: ignore[attr-defined]
         elif p.morphism_kind == "agent_gauge":
             eng = A.AgentFrameEngine()
             _seed_pair(eng, *_parse_agent_tsv(src_bytes, "SourceFrame", "internal_policy", p.epsilon),
-                       *_parse_agent_tsv(tgt_bytes, "TargetFrame", "internal_policy", p.epsilon))
+                       *_parse_agent_tsv(tgt_bytes, "TargetFrame", "internal_policy", p.epsilon_target))
             fwd_op, inv_op = p.spec  # type: ignore[misc]
             eng.register_shift(A.AgentShift("T_gauge", "SourceFrame", "TargetFrame", fwd_op, inv_op))  # type: ignore[attr-defined]
         elif p.morphism_kind == "agent_projection":
             f_src, r_src = _parse_agent_tsv(src_bytes, "SourceFrame", "embedded", p.epsilon)
-            f_tgt, r_tgt = _parse_agent_tsv(tgt_bytes, "TargetFrame", "microstate", p.epsilon)
+            f_tgt, r_tgt = _parse_agent_tsv(tgt_bytes, "TargetFrame", "microstate", p.epsilon_target)
             if A._rows_exact_diff(A._apply_agent_proj(A.EmbeddedProjectionOp(), r_tgt, f_src), r_src) > 0.0:
                 raise F.Refusal("REFUSED_READING_MISMATCH", "microstate does not project to embedded trace")
             eng = A.AgentFrameEngine()
@@ -914,25 +970,25 @@ def _run_frames_proof(
         elif p.morphism_kind == "eval_span":
             eng = E.EvalFrameEngine()
             _seed_pair(eng, *_parse_eval_tsv(src_bytes, "SourceFrame", p.epsilon),
-                       *_parse_eval_tsv(tgt_bytes, "TargetFrame", p.epsilon))
+                       *_parse_eval_tsv(tgt_bytes, "TargetFrame", p.epsilon_target))
             disc_a, disc_b = p.spec  # type: ignore[misc]
             eng.register_span(E.EquivalenceSpan("Span_proof", "SourceFrame", "TargetFrame", disc_a, disc_b))  # type: ignore[attr-defined]
         elif p.morphism_kind == "expr_shift":
             eng = EX.ExprEngine()
             _seed_pair(eng, *_parse_expr_tsv(src_bytes, "SourceFrame", p.epsilon),
-                       *_parse_expr_tsv(tgt_bytes, "TargetFrame", p.epsilon))
+                       *_parse_expr_tsv(tgt_bytes, "TargetFrame", p.epsilon_target))
             fwd_op, inv_op = p.spec  # type: ignore[misc]
             eng.register_shift(EX.ExprShift("T_expr", "SourceFrame", "TargetFrame", fwd_op, inv_op))  # type: ignore[attr-defined]
         elif p.morphism_kind == "dist_shift":
             eng = PR.DistEngine()
-            _seed_pair(eng, *_parse_dist_tsv(src_bytes, "SourceFrame", "samples", p.epsilon),
-                       *_parse_dist_tsv(tgt_bytes, "TargetFrame", "samples", p.epsilon))
+            _seed_pair(eng, *_parse_dist_tsv(src_bytes, "SourceFrame", "samples", p.epsilon, p.alpha),
+                       *_parse_dist_tsv(tgt_bytes, "TargetFrame", "samples", p.epsilon_target, p.alpha))
             fwd_op, inv_op = p.spec  # type: ignore[misc]
             eng.register_shift(PR.DistShift("T_dist", "SourceFrame", "TargetFrame", fwd_op, inv_op))  # type: ignore[attr-defined]
         elif p.morphism_kind == "dist_span":
             eng = PR.DistEngine()
-            _seed_pair(eng, *_parse_dist_tsv(src_bytes, "SourceFrame", "samples", p.epsilon),
-                       *_parse_dist_tsv(tgt_bytes, "TargetFrame", "samples", p.epsilon))
+            _seed_pair(eng, *_parse_dist_tsv(src_bytes, "SourceFrame", "samples", p.epsilon, p.alpha),
+                       *_parse_dist_tsv(tgt_bytes, "TargetFrame", "samples", p.epsilon_target, p.alpha))
             disc_a, disc_b = p.spec  # type: ignore[misc]
             eng.register_span(PR.DistSpan("Span_dist", "SourceFrame", "TargetFrame", disc_a, disc_b))  # type: ignore[attr-defined]
         else:
@@ -954,10 +1010,6 @@ def _run_frames_proof(
             raise Refusal(outcome="REFUSED", rule="F11", condition="claim-not-true-in-source", proof=pid)
         if val_tgt is not False:
             raise Refusal(outcome="REFUSED", rule="F11", condition="direction-not-broken", proof=pid)
-    elif for_undermine:
-        raise Refusal(outcome="REFUSED", rule="F11", condition="non-boolean-probe", proof=pid)
-    if for_undermine and p.morphism_kind not in ASYMMETRIC_MORPHISMS:
-        raise Refusal(outcome="REFUSED", rule="F11", condition="symmetric-morphism", proof=pid)
     return verdict
 
 
@@ -967,7 +1019,7 @@ def verify_proof(raw: bytes, src_path: Path, tgt_path: Path) -> str:
     p = parse_transform_proof(raw)
     pid = ident(p.text)
     src_bytes, tgt_bytes = _present_pair((p.source_table, p.target_table), (src_path, tgt_path), pid)
-    _run_frames_proof(p, src_bytes, tgt_bytes, pid, for_undermine=False)
+    _run_frames_proof(p, src_bytes, tgt_bytes, pid)
     return state(outcome="FRAME-ARTIFACT", foundation=p.source_foundation, proof=pid)
 
 
@@ -1033,6 +1085,33 @@ SIGNED_KINDS = {
 }
 
 
+def _canonical_entry_bytes(entry: dict) -> bytes:
+    payload = {k: entry[k] for k in entry if k != "entry_hash"}
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+def _entry_hash(entry: dict) -> str:
+    return hashlib.sha256(_canonical_entry_bytes(entry)).hexdigest()
+
+
+@contextmanager
+def _ledger_lock(ledger: Path) -> Iterator[None]:
+    ledger.mkdir(parents=True, exist_ok=True)
+    lock_path = ledger / ".lock"
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+    except OSError:
+        raise NotRun(outcome="NOT-RUN", condition="log-not-written")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def entries(ledger: Path) -> list[dict]:
     return [entry for _, entry in _records(ledger)]
 
@@ -1047,6 +1126,7 @@ def _records(ledger: Path) -> list[tuple[int, dict]]:
     except (OSError, UnicodeError):
         raise Unreadable(outcome="LEDGER-UNREADABLE", condition="log-unreadable")
     found = []
+    prev = GENESIS_HASH
     for number, line in enumerate(text.removesuffix("\n").split("\n") if text else [], 1):
         try:
             entry = json.loads(line)
@@ -1059,6 +1139,9 @@ def _records(ledger: Path) -> list[tuple[int, dict]]:
             raise Unreadable(outcome="LEDGER-UNREADABLE", condition="log-line-not-a-record",
                              **{"log-line": number})
         kind = entry["kind"]
+        if kind not in KNOWN_KINDS:
+            raise Unreadable(outcome="LEDGER-UNREADABLE", condition="log-line-not-a-record",
+                             **{"log-line": number})
         if kind == "proposal" and not isinstance(entry.get("measure"), str):
             raise Unreadable(outcome="LEDGER-UNREADABLE", condition="log-line-not-a-record",
                              **{"log-line": number})
@@ -1066,24 +1149,55 @@ def _records(ledger: Path) -> list[tuple[int, dict]]:
                                           for key in ("measure", "adopter", "signature")):
             raise Unreadable(outcome="LEDGER-UNREADABLE", condition="log-line-not-a-record",
                              **{"log-line": number})
+        if kind == "check" and not isinstance(entry.get("outcome"), str):
+            raise Unreadable(outcome="LEDGER-UNREADABLE", condition="log-line-not-a-record",
+                             **{"log-line": number})
         if kind in SIGNED_KINDS and not all(isinstance(entry.get(key), str) for key in SIGNED_KINDS[kind]):
             raise Unreadable(outcome="LEDGER-UNREADABLE", condition="log-line-not-a-record",
                              **{"log-line": number})
+        prev_hash = entry.get("prev_hash")
+        entry_hash = entry.get("entry_hash")
+        if (not isinstance(prev_hash, str) or not HASH.fullmatch(prev_hash)
+                or not isinstance(entry_hash, str) or not HASH.fullmatch(entry_hash)
+                or prev_hash != prev or _entry_hash(entry) != entry_hash):
+            raise Unreadable(outcome="LEDGER-UNREADABLE", condition="hash-chain-broken",
+                             **{"log-line": number})
+        prev = entry_hash
         found.append((number, entry))
     return found
 
 
-def record(ledger: Path, **entry: str) -> int:
+def _record_unlocked(ledger: Path, **entry: str) -> int:
     path = ledger / "log"
+    data = path.read_bytes() if path.exists() else b""
+    if data and not data.endswith(b"\n"):
+        raise NotRun(outcome="NOT-RUN", condition="log-not-written")
+    prev = GENESIS_HASH
+    if data:
+        last = json.loads(data.decode().rstrip("\n").split("\n")[-1])
+        if not isinstance(last, dict) or not isinstance(last.get("entry_hash"), str):
+            raise Unreadable(outcome="LEDGER-UNREADABLE", condition="hash-chain-broken")
+        prev = last["entry_hash"]
+    chained = dict(entry)
+    chained["prev_hash"] = prev
+    chained["entry_hash"] = _entry_hash(chained)
+    with open(path, "a", encoding="utf-8", newline="\n") as log:
+        log.write(json.dumps(chained, sort_keys=True, separators=(",", ":")) + "\n")
+        log.flush()
+        os.fsync(log.fileno())
+    return data.count(b"\n") + 1
+
+
+def record(ledger: Path, **entry: str) -> int:
     try:
-        data = path.read_bytes() if path.exists() else b""
-        if data and not data.endswith(b"\n"):
-            raise NotRun(outcome="NOT-RUN", condition="log-not-written")
-        with open(path, "a", encoding="utf-8", newline="\n") as log:
-            log.write(json.dumps(entry) + "\n")
+        with _ledger_lock(ledger):
+            return _record_unlocked(ledger, **entry)
+    except Stop:
+        raise
     except OSError:
         raise NotRun(outcome="NOT-RUN", condition="log-not-written")
-    return data.count(b"\n") + 1
+    except (json.JSONDecodeError, UnicodeError, ValueError, TypeError):
+        raise Unreadable(outcome="LEDGER-UNREADABLE", condition="hash-chain-broken")
 
 
 def _adopters(ledger: Path) -> None:
@@ -1096,6 +1210,8 @@ def _adopters(ledger: Path) -> None:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        if re.search(r'(?:^|[\s,])namespaces=(?!")', stripped):
+            raise Unreadable(outcome="LEDGER-UNREADABLE", condition="adopters-unpinned")
         m = re.fullmatch(r'(\S+)\s+((?:[^"\s]|"[^"]*")*)\s+(\S+)\s+(\S+)(?:\s+.*)?', stripped)
         if m is None:
             raise Unreadable(outcome="LEDGER-UNREADABLE", condition="adopters-unpinned")
@@ -1110,6 +1226,9 @@ def _adopters(ledger: Path) -> None:
         ns_list = ns_hits[0].removeprefix('namespaces="').removesuffix('"').split(",")
         if (not ns_list or len(set(ns_list)) != len(ns_list)
                 or any(ns not in ALL_NAMESPACES for ns in ns_list)):
+            raise Unreadable(outcome="LEDGER-UNREADABLE", condition="adopters-unpinned")
+        principal = m.group(1)
+        if re.fullmatch(r"[A-Za-z0-9._@-]+", principal) is None:
             raise Unreadable(outcome="LEDGER-UNREADABLE", condition="adopters-unpinned")
 
 
@@ -1233,6 +1352,7 @@ class Graph(NamedTuple):
     parents: dict[str, tuple[str, ...]]
     tags: dict[str, list[str]]
     undermined: dict[str, int]
+    demoted: dict[tuple[str, str], int]
 
     def above(self, start: set[str]) -> set[str]:
         found, todo = set(), list(start)
@@ -1254,16 +1374,35 @@ def _adopted(ledger: Path, log, text: str) -> bool:
 
 def _store_blob(ledger: Path, digest: str, data: bytes) -> None:
     blobs = ledger / "blobs"
+    tmp_name = None
     try:
         blobs.mkdir(exist_ok=True)
         path = blobs / digest
         if path.exists():
             if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                 raise Unreadable(outcome="LEDGER-UNREADABLE", condition="blob-unreadable")
-        else:
-            path.write_bytes(data)
+            return
+        fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", dir=str(blobs))
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, path)
+        tmp_name = None
+        dir_fd = os.open(str(blobs), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except OSError:
         raise NotRun(outcome="NOT-RUN", condition="log-not-written")
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
 
 
 def _require_blob(ledger: Path, digest: str, log_line: int) -> bytes:
@@ -1296,8 +1435,13 @@ def _require_sides(graph: Graph, src_f: str, tgt_f: str, src_t: str, tgt_t: str,
         raise Refusal(outcome="REFUSED", rule=rule, condition="both-sides", **extra)
 
 
+def _require_signed(ledger: Path, adopter: str, text: str, signature: str, namespace: str, number: int) -> None:
+    if not signed(ledger, adopter, text, signature, namespace):
+        raise Unreadable(outcome="LEDGER-UNREADABLE", condition="signature-unverified", **{"log-line": number})
+
+
 def _replay_ledger(ledger: Path, log) -> tuple[Graph, dict[str, object], dict[str, str]]:
-    graph = Graph({}, {}, {})
+    graph = Graph({}, {}, {}, {})
     engines: dict[str, object] = {
         "physics_shift": F.FrameEngine(),
         "agent_gauge": A.AgentFrameEngine(),
@@ -1305,79 +1449,85 @@ def _replay_ledger(ledger: Path, log) -> tuple[Graph, dict[str, object], dict[st
         "dist_shift": PR.DistEngine(),
     }
     frame_tables: dict[str, str] = {}
-    if any(e["kind"] in SIGNED_KINDS for _, e in log):
+    if any(e["kind"] in SIGNED_KINDS or e["kind"] == "adoption" for _, e in log):
         _adopters(ledger)
     for idx, (number, e) in enumerate(log):
         kind = e["kind"]
-        if kind == "foundation-adoption":
+        if kind == "adoption":
+            if not _formed(e["measure"]):
+                raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
+            _require_signed(ledger, e["adopter"], e["measure"], e["signature"], NAMESPACE, number)
+        elif kind == "foundation-adoption":
             try:
                 f = parse_foundation(e["foundation"].encode())
             except (Refusal, UnicodeError):
                 raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-            if (f.text == e["foundation"] and all(p in graph.parents for p in f.parents)
-                    and signed(ledger, e["adopter"], f.text, e["signature"], FOUNDATION_NAMESPACE)):
-                graph.parents.setdefault(ident(f.text), f.parents)
+            _require_signed(ledger, e["adopter"], f.text, e["signature"], FOUNDATION_NAMESPACE, number)
+            if not (f.text == e["foundation"] and all(p in graph.parents for p in f.parents)):
+                raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
+            graph.parents.setdefault(ident(f.text), f.parents)
         elif kind == "tag":
             try:
                 t = parse_tag(e["tag"].encode())
             except (Refusal, UnicodeError):
                 raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-            if (t.text == e["tag"] and t.foundation in graph.parents
-                    and signed(ledger, e["adopter"], t.text, e["signature"], FOUNDATION_NAMESPACE)):
-                if t.foundation not in graph.tags.setdefault(t.table, []):
-                    graph.tags[t.table].append(t.foundation)
+            _require_signed(ledger, e["adopter"], t.text, e["signature"], FOUNDATION_NAMESPACE, number)
+            if not (t.text == e["tag"] and t.foundation in graph.parents):
+                raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
+            if t.foundation not in graph.tags.setdefault(t.table, []):
+                graph.tags[t.table].append(t.foundation)
         elif kind == "undermine":
             try:
                 u, w = parse_undermine(e["undermine"].encode()), form(e["witness"].encode())
             except (Refusal, UnicodeError):
                 raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-            if signed(ledger, e["adopter"], u.text, e["signature"], UNDERMINE_NAMESPACE):
-                sides = [u.foundation in graph.tags.get(table, []) for table in w.tables]
-                if not (u.text == e["undermine"] and ident(w.text) == u.witness and w.question == "share-agrees"
-                        and u.foundation in graph.parents and sides.count(True) == 1
-                        and _adopted(ledger, log[:idx], w.text)):
-                    raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-                t1_bytes = _require_blob(ledger, w.tables[0], number)
-                t2_bytes = _require_blob(ledger, w.tables[1], number)
-                try:
-                    asked = _ask_bytes(w, [t1_bytes, t2_bytes])
-                    vkind, _ = _score_measure(w, asked)
-                except Refusal:
-                    raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-                if vkind != "DOES-NOT-HOLD":
-                    raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-                graph.undermined.setdefault(u.foundation, number)
+            _require_signed(ledger, e["adopter"], u.text, e["signature"], UNDERMINE_NAMESPACE, number)
+            sides = [u.foundation in graph.under((table,)) for table in w.tables]
+            if not (u.text == e["undermine"] and ident(w.text) == u.witness and w.question == "share-agrees"
+                    and u.foundation in graph.parents and sides.count(True) == 1
+                    and _adopted(ledger, log[:idx], w.text)):
+                raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
+            t1_bytes = _require_blob(ledger, w.tables[0], number)
+            t2_bytes = _require_blob(ledger, w.tables[1], number)
+            try:
+                asked = _ask_bytes(w, [t1_bytes, t2_bytes])
+                vkind, _ = _score_measure(w, asked)
+            except Refusal:
+                raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
+            if vkind != "DOES-NOT-HOLD":
+                raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
+            graph.undermined.setdefault(u.foundation, number)
         elif kind == "transform-undermine":
             try:
                 p = parse_transform_proof(e["proof"].encode())
             except (Refusal, UnicodeError):
                 raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-            if signed(ledger, e["adopter"], p.text, e["signature"], TRANSFORM_NAMESPACE):
-                if not (p.text == e["proof"]
-                        and _sides_ok(graph, p.source_foundation, p.target_foundation, p.source_table, p.target_table)):
-                    raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-                src_bytes = _require_blob(ledger, p.source_table, number)
-                tgt_bytes = _require_blob(ledger, p.target_table, number)
-                try:
-                    _run_frames_proof(p, src_bytes, tgt_bytes, ident(p.text), for_undermine=True)
-                except (Refusal, F.Refusal, UnicodeError):
-                    raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-                graph.undermined.setdefault(p.source_foundation, number)
+            _require_signed(ledger, e["adopter"], p.text, e["signature"], TRANSFORM_NAMESPACE, number)
+            if not (p.text == e["proof"]
+                    and _sides_ok(graph, p.source_foundation, p.target_foundation, p.source_table, p.target_table)):
+                raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
+            src_bytes = _require_blob(ledger, p.source_table, number)
+            tgt_bytes = _require_blob(ledger, p.target_table, number)
+            try:
+                _run_frames_proof(p, src_bytes, tgt_bytes, ident(p.text))
+            except (Refusal, F.Refusal, UnicodeError):
+                raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
+            graph.demoted.setdefault((p.source_foundation, p.probe_line), number)
         elif kind == "shift-adoption":
             try:
                 edge = parse_shift_edge(e["shift"].encode())
             except (Refusal, UnicodeError):
                 raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-            if signed(ledger, e["adopter"], edge.text, e["signature"], SHIFT_NAMESPACE):
-                if not (edge.text == e["shift"]
-                        and _sides_ok(graph, edge.source_foundation, edge.target_foundation, edge.source_table, edge.target_table)):
-                    raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
-                src_bytes = _require_blob(ledger, edge.source_table, number)
-                tgt_bytes = _require_blob(ledger, edge.target_table, number)
-                try:
-                    _add_shift_edge_to_engines(edge, src_bytes, tgt_bytes, engines, frame_tables, f"S{number}")
-                except (Refusal, F.Refusal, UnicodeError):
-                    raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
+            _require_signed(ledger, e["adopter"], edge.text, e["signature"], SHIFT_NAMESPACE, number)
+            if not (edge.text == e["shift"]
+                    and _sides_ok(graph, edge.source_foundation, edge.target_foundation, edge.source_table, edge.target_table)):
+                raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
+            src_bytes = _require_blob(ledger, edge.source_table, number)
+            tgt_bytes = _require_blob(ledger, edge.target_table, number)
+            try:
+                _add_shift_edge_to_engines(edge, src_bytes, tgt_bytes, engines, frame_tables, f"S{number}")
+            except (Refusal, F.Refusal, UnicodeError):
+                raise Unreadable(outcome="LEDGER-UNREADABLE", condition="replay-failed", **{"log-line": number})
     return graph, engines, frame_tables
 
 
@@ -1430,16 +1580,23 @@ def undermine(ledger: Path, raw: bytes, adopter: str, signature: str, witness: b
     kind, numbers = result
     if kind != "DOES-NOT-HOLD":
         raise Refusal(outcome="REFUSED", rule="F10", condition="witness-holds", measure=u.witness, **numbers)
-    sides = [u.foundation in graph.tags.get(table, []) for table in w.tables]
+    sides = [u.foundation in graph.under((table,)) for table in w.tables]
     if sides.count(True) != 1:
         raise Refusal(outcome="REFUSED", rule="F10", condition="both-sides" if all(sides) else "not-a-side",
                       foundation=u.foundation, measure=u.witness)
     _adopters(ledger)
     if not signed(ledger, adopter, u.text, signature, UNDERMINE_NAMESPACE):
         raise Refusal(outcome="REFUSED", rule="F5", condition="not-verified", foundation=u.foundation)
-    _store_blob(ledger, w.tables[0], held[0])
-    _store_blob(ledger, w.tables[1], held[1])
-    line = record(ledger, kind="undermine", undermine=u.text, witness=w.text, adopter=adopter, signature=signature)
+    try:
+        with _ledger_lock(ledger):
+            _store_blob(ledger, w.tables[0], held[0])
+            _store_blob(ledger, w.tables[1], held[1])
+            line = _record_unlocked(ledger, kind="undermine", undermine=u.text, witness=w.text,
+                                    adopter=adopter, signature=signature)
+    except Stop:
+        raise
+    except OSError:
+        raise NotRun(outcome="NOT-RUN", condition="log-not-written")
     return state(outcome="UNDERMINED", foundation=u.foundation, side=sides.index(True) + 1, measure=u.witness,
                  **numbers, **{"undermine-line": line})
 
@@ -1448,7 +1605,7 @@ def undermine(ledger: Path, raw: bytes, adopter: str, signature: str, witness: b
 def undermine_transform(
     ledger: Path, raw_proof: bytes, adopter: str, signature: str, src_path: Path, tgt_path: Path
 ) -> str:
-    """Knock down source-foundation ONLY after verifying the transform proof live from raw TSV bytes (F11)."""
+    """Demote the specific probe/claim on source-foundation to VALID-LOCAL-ONLY after a live FRAME-ARTIFACT proof."""
     p = parse_transform_proof(raw_proof)
     pid = ident(p.text)
     graph = _graph(ledger, _records(ledger))
@@ -1459,15 +1616,22 @@ def undermine_transform(
     except NotPresented as absent:
         tokens = {k: absent.slots[k] for k in absent.slots if k.startswith("file-")}
         raise Refusal(outcome="REFUSED", rule="F11", condition="proof-not-presented", proof=pid, **tokens)
-    _run_frames_proof(p, src_bytes, tgt_bytes, pid, for_undermine=True)
+    _run_frames_proof(p, src_bytes, tgt_bytes, pid)
     _adopters(ledger)
     if not signed(ledger, adopter, p.text, signature, TRANSFORM_NAMESPACE):
         raise Refusal(outcome="REFUSED", rule="F5", condition="not-verified",
                       foundation=p.source_foundation, proof=pid)
-    _store_blob(ledger, p.source_table, src_bytes)
-    _store_blob(ledger, p.target_table, tgt_bytes)
-    line = record(ledger, kind="transform-undermine", proof=p.text, adopter=adopter, signature=signature)
-    return state(outcome="UNDERMINED", foundation=p.source_foundation, side=1, proof=pid,
+    try:
+        with _ledger_lock(ledger):
+            _store_blob(ledger, p.source_table, src_bytes)
+            _store_blob(ledger, p.target_table, tgt_bytes)
+            line = _record_unlocked(ledger, kind="transform-undermine", proof=p.text,
+                                    adopter=adopter, signature=signature)
+    except Stop:
+        raise
+    except OSError:
+        raise NotRun(outcome="NOT-RUN", condition="log-not-written")
+    return state(outcome="VALID-LOCAL-ONLY", foundation=p.source_foundation, proof=pid,
                  **{"undermine-line": line})
 
 
@@ -1486,7 +1650,9 @@ def impact(ledger: Path, fid: str) -> str:
             m = form(e["measure"].encode())
             if fid in graph.under(m.tables) and signed(ledger, e["adopter"], m.text, e["signature"]):
                 measures.append(ident(m.text))
-    lines = [state(outcome="IMPACT", foundation=fid, undermined="yes" if fid in graph.undermined else "no",
+    ancestors = graph.above({fid})
+    fallen = any(anc in graph.undermined for anc in ancestors)
+    lines = [state(outcome="IMPACT", foundation=fid, undermined="yes" if fallen else "no",
                    foundations=len(above), measures=len(measures))]
     lines += [state(outcome="DEPENDS", foundation=f) for f in above]
     lines += [state(outcome="DEPENDS", measure=m) for m in measures]
@@ -1503,32 +1669,27 @@ def _add_shift_edge_to_engines(
     if edge.morphism_kind == "physics_shift":
         eng = engines["physics_shift"]
         _seed_pair(eng, *_parse_vector_tsv(src_bytes, edge.source_foundation, edge.frame_kind, edge.epsilon),
-                   *_parse_vector_tsv(tgt_bytes, edge.target_foundation, edge.frame_kind, edge.epsilon))
+                   *_parse_vector_tsv(tgt_bytes, edge.target_foundation, edge.frame_kind, edge.epsilon_target))
         eng.register_shift(F.InvertibleShift(edge_id, edge.source_foundation, edge.target_foundation, edge.forward_op, edge.inverse_op))  # type: ignore[attr-defined]
     elif edge.morphism_kind == "agent_gauge":
         eng = engines["agent_gauge"]
         _seed_pair(eng, *_parse_agent_tsv(src_bytes, edge.source_foundation, "internal_policy", edge.epsilon),
-                   *_parse_agent_tsv(tgt_bytes, edge.target_foundation, "internal_policy", edge.epsilon))
+                   *_parse_agent_tsv(tgt_bytes, edge.target_foundation, "internal_policy", edge.epsilon_target))
         eng.register_shift(A.AgentShift(edge_id, edge.source_foundation, edge.target_foundation, edge.forward_op, edge.inverse_op))  # type: ignore[attr-defined]
     elif edge.morphism_kind == "expr_shift":
         eng = engines["expr_shift"]
         _seed_pair(eng, *_parse_expr_tsv(src_bytes, edge.source_foundation, edge.epsilon),
-                   *_parse_expr_tsv(tgt_bytes, edge.target_foundation, edge.epsilon))
+                   *_parse_expr_tsv(tgt_bytes, edge.target_foundation, edge.epsilon_target))
         eng.register_shift(EX.ExprShift(edge_id, edge.source_foundation, edge.target_foundation, edge.forward_op, edge.inverse_op))  # type: ignore[attr-defined]
     elif edge.morphism_kind == "dist_shift":
         eng = engines["dist_shift"]
-        _seed_pair(eng, *_parse_dist_tsv(src_bytes, edge.source_foundation, "samples", edge.epsilon),
-                   *_parse_dist_tsv(tgt_bytes, edge.target_foundation, "samples", edge.epsilon))
+        _seed_pair(eng, *_parse_dist_tsv(src_bytes, edge.source_foundation, "samples", edge.epsilon, edge.alpha),
+                   *_parse_dist_tsv(tgt_bytes, edge.target_foundation, "samples", edge.epsilon_target, edge.alpha))
         eng.register_shift(PR.DistShift(edge_id, edge.source_foundation, edge.target_foundation, edge.forward_op, edge.inverse_op))  # type: ignore[attr-defined]
     else:
         raise F.Refusal("REFUSED_UNSUPPORTED_OP", f"unsupported shift morphism: {edge.morphism_kind}")
     frame_tables[edge.source_foundation] = edge.source_table
     frame_tables[edge.target_foundation] = edge.target_table
-
-
-def _rebuild_shift_engines(ledger: Path, log, graph: Graph | None = None) -> tuple[dict[str, object], dict[str, str]]:
-    _, engines, frame_tables = _replay_ledger(ledger, log)
-    return engines, frame_tables
 
 
 @_guard
@@ -1559,9 +1720,16 @@ def adopt_shift(
     _adopters(ledger)
     if not signed(ledger, adopter, edge.text, signature, SHIFT_NAMESPACE):
         raise Refusal(outcome="REFUSED", rule="F5", condition="not-verified", shift=sid)
-    _store_blob(ledger, edge.source_table, src_bytes)
-    _store_blob(ledger, edge.target_table, tgt_bytes)
-    line = record(ledger, kind="shift-adoption", shift=edge.text, adopter=adopter, signature=signature)
+    try:
+        with _ledger_lock(ledger):
+            _store_blob(ledger, edge.source_table, src_bytes)
+            _store_blob(ledger, edge.target_table, tgt_bytes)
+            line = _record_unlocked(ledger, kind="shift-adoption", shift=edge.text,
+                                    adopter=adopter, signature=signature)
+    except Stop:
+        raise
+    except OSError:
+        raise NotRun(outcome="NOT-RUN", condition="log-not-written")
     return state(outcome="ADOPTED", shift=sid, **{"adoption-line": line})
 
 
@@ -1574,10 +1742,20 @@ def check_probe(ledger: Path, raw_query: bytes) -> str:
     if q.foundation not in graph.parents:
         raise Refusal(outcome="REFUSED", rule="F9", condition="foundation-not-adopted", foundation=q.foundation)
 
+    if (q.foundation, q.probe_line) in graph.demoted:
+        return state(outcome="VALID-LOCAL-ONLY", foundation=q.foundation)
+
+    engine_key = _engine_key_for_probe(q.probe)
     try:
-        target_eng = next((eng for eng in engines.values() if q.foundation in eng._readings), None)  # type: ignore[attr-defined]
-        if target_eng is None:
+        target_eng = engines.get(engine_key)
+        if target_eng is None or q.foundation not in target_eng._readings:  # type: ignore[attr-defined]
             raise Refusal(outcome="REFUSED", rule="F12", condition="foundation-not-in-graph", foundation=q.foundation)
+        if (
+            q.alpha_specified
+            and engine_key == "dist_shift"
+            and isinstance(q.probe, (PR.StatisticallyBeats, PR.PairedStatisticallyBeats))
+        ):
+            _override_dist_alpha(target_eng, q.alpha)
         verdict = target_eng.evaluate_probe(q.probe, q.foundation)  # type: ignore[attr-defined]
     except F.Refusal:
         raise Refusal(outcome="REFUSED", rule="F12", condition="transform-refused", foundation=q.foundation)
@@ -1594,6 +1772,32 @@ def check_probe(ledger: Path, raw_query: bytes) -> str:
     if verdict.kind == "FRAME_ARTIFACT":
         return state(outcome="FRAME-ARTIFACT", foundation=q.foundation)
     raise Refusal(outcome="REFUSED", rule="F12", condition="transform-refused", foundation=q.foundation)
+
+
+def _override_dist_alpha(engine: object, alpha: float) -> None:
+    """Apply a probe-query alpha to every live distribution reading and frame."""
+    readings = engine._readings  # type: ignore[attr-defined]
+    frames = engine._frames  # type: ignore[attr-defined]
+    for name, reading in list(readings.items()):
+        fr = reading.frame
+        new_fr = PR.DistFrame(fr.name, fr.kind, fr.entities, fr.unit, epsilon=fr.epsilon, alpha=alpha)
+        frames[name] = new_fr
+        readings[name] = PR.DistReading(new_fr, {ent: reading.samples(ent) for ent in fr.entities})
+
+
+def _engine_key_for_probe(probe: object) -> str:
+    if isinstance(probe, (F.HasRetrograde, F.BodyAtRest, F.PairwiseDistance, F.TriangleAngle,
+                          F.SpatialDistance, F.SpacetimeInterval)):
+        return "physics_shift"
+    if isinstance(probe, (A.HasOpenFuture, A.DedicatedSlotTracksSignal, A.CausalInternalSensitivity,
+                          A.EffectiveInternalStates)):
+        return "agent_gauge"
+    if isinstance(probe, EX.ExprProbe):
+        return "expr_shift"
+    if isinstance(probe, (PR.MeanBeats, PR.MedianBeats, PR.TailQuantileExceeds, PR.StatisticallyBeats,
+                          PR.PairedStatisticallyBeats)):
+        return "dist_shift"
+    return ""
 
 
 def _read_pinned(path: Path, expected_h: str, slot: str, pid: str) -> bytes:
@@ -1633,8 +1837,8 @@ def compare_models(raw_spec: bytes, obs_path: Path, *cand_paths: Path) -> str:
         elif mc.proj_kind in ("dist-mean", "dist-noise"):
             eng = PR.DistEngine()
             obs_kind = "mean_summary" if mc.proj_kind == "dist-mean" else "samples"
-            f_obs, r_obs = _parse_dist_tsv(obs_bytes, "Observed", obs_kind, mc.epsilon)
-            parse_cand = lambda cb, mn: _parse_dist_tsv(cb, mn, "samples", mc.epsilon)
+            f_obs, r_obs = _parse_dist_tsv(obs_bytes, "Observed", obs_kind, mc.epsilon, mc.alpha)
+            parse_cand = lambda cb, mn: _parse_dist_tsv(cb, mn, "samples", mc.epsilon, mc.alpha)
             proj_op = PR.MeanSummaryOp() if mc.proj_kind == "dist-mean" else PR.SamplingNoiseProjOp()
             make_proj = lambda idx, mn: PR.DistProjection(f"P_{idx}", mn, "Observed", proj_op, discards=mc.discards)
         else:

@@ -5,15 +5,15 @@ Needs Python 3.10+ and ssh-keygen (OpenSSH) on PATH. Writes nothing into the rep
 Demonstrates Rules F11 and F12 across all five domains in one ledger:
   1. Physics (real NASA/JPL 2024-25 data):
      - Anti-flip refusal (Sun cannot be knocked down with Mars retrograde)
-     - verify-proof flags has-retrograde Mars as FRAME-ARTIFACT (exit 14); undermine-transform refuses symmetric origin-shift (exit 3, symmetric-morphism), leaving Jupiter HOLDS (167/730) intact
-     - Multi-hop 3-cycle adoption (Earth <-> Sun <-> Drift <-> Earth) -> INVARIANT-UNDER (exit 16)
+     - verify-proof flags has-retrograde Mars as FRAME-ARTIFACT (exit 14); undermine-transform demotes only that claim (VALID-LOCAL-ONLY, exit 19), leaving Jupiter HOLDS (167/730) intact
+     - Multi-hop 3-cycle adoption (Earth <-> Sun <-> Drift <-> Earth) -> INVARIANT-UNDER (exit 16, transforms=3)
   2. AI Benchmarks (real Apple GSM-Symbolic 25 LLMs):
      - Invariant probe (o1-preview > GPT-4o-mini) refused under F11 (exit 3)
-     - Gemma2-9b >= 80% breaks across NoOp -> FRAME-ARTIFACT (exit 14); undermine-transform refuses symmetric equivalence-span (exit 3, symmetric-morphism), leaving open-weights HOLDS (8/21) intact
+     - Gemma2-9b >= 80% breaks across NoOp -> FRAME-ARTIFACT (exit 14); undermine-transform demotes only that claim (exit 19), leaving open-weights HOLDS (8/21) intact
   3. Agent vs. Observer (F_2 gauge shift, external I/O & asymmetric embedded-projection):
      - Self-Monitor vs. Feed-Forward Zombie -> UNDERDETERMINED on external I/O (exit 17)
      - Dedicated register breaks under lossless gauge shift -> FRAME-ARTIFACT (exit 14)
-     - Asymmetric embedded-projection undermines embedded-view (exit 11) -> downstream measure cascades HOLDS-UNDERMINED (exit 12)
+     - Embedded-projection demotes has-open-future to VALID-LOCAL-ONLY (exit 19); the unrelated reward measure stays HOLDS (exit 0)
   4. General Closed Expression AST (zero domain-specific engine code):
      - Continuous neural-net orthogonal rotation: single neuron h0 -> FRAME-ARTIFACT (exit 14); dot product w.h -> invariant (exit 3)
   5. Probabilistic / Distributional Frames:
@@ -157,11 +157,11 @@ def main() -> int:
         run_expect(3, "rule=F11 condition=claim-not-true-in-source", "Anti-flip guard blocks knocking down Sun with Mars retrograde",
                    "undermine-transform", "ledger", "p-flip.txt", _sign(work, "p-flip.txt", "reality-transform-1"), KEY_TRANSFORM, "sun-vec.tsv", "earth-vec.tsv")
 
-        # Symmetric shift reports FRAME-ARTIFACT for the probe, refuses knocking down whole foundation
+        # Symmetric shift reports FRAME-ARTIFACT; claim demotion leaves earth-frame and Jupiter intact
         _write(work / "p-earth.txt", f"reality 2\ntransform-proof\nsource-foundation sha256 {fe}\ntarget-foundation sha256 {fs}\nsource-table sha256 {h_ve}\ntarget-table sha256 {h_vs}\nepsilon 1e-9\nshift origin-shift Sun inverse origin-shift Earth\nprobe has-retrograde Mars\n")
         run_expect(14, f"outcome=FRAME-ARTIFACT foundation={fe}", "verify-proof reports has-retrograde Mars as FRAME-ARTIFACT",
                    "verify-proof", "p-earth.txt", "earth-vec.tsv", "sun-vec.tsv")
-        run_expect(3, "rule=F11 condition=symmetric-morphism", "undermine-transform refuses undermining earth-frame via symmetric origin-shift",
+        run_expect(19, f"outcome=VALID-LOCAL-ONLY foundation={fe}", "undermine-transform demotes has-retrograde Mars to VALID-LOCAL-ONLY",
                    "undermine-transform", "ledger", "p-earth.txt", _sign(work, "p-earth.txt", "reality-transform-1"), KEY_TRANSFORM, "earth-vec.tsv", "sun-vec.tsv")
         run_expect(0, "outcome=HOLDS ", "Jupiter remains clean HOLDS (167/730, earth-frame intact)",
                    "check", "ledger", "q-jup.txt", "jupiter.tsv")
@@ -175,7 +175,7 @@ def main() -> int:
             _write(work / fname, txt)
             subprocess.run([sys.executable, str(V2), "adopt-shift", "ledger", fname, _sign(work, fname, "reality-shift-1"), KEY_SHIFT, t1, t2], cwd=work, capture_output=True, check=False)
         _write(work / "pq-dist.txt", f"reality 2\nprobe-query\nfoundation sha256 {fe}\nprobe pairwise-distance Earth Mars\n")
-        run_expect(16, "outcome=INVARIANT-UNDER ", "3-cycle verified: PairwiseDistance earns INVARIANT-UNDER (frames=3)",
+        run_expect(16, "frames=3 transforms=3", "3-cycle verified: PairwiseDistance earns INVARIANT-UNDER (frames=3 transforms=3)",
                    "check-probe", "ledger", "pq-dist.txt")
 
         # ------------------------------------------------------------------
@@ -211,7 +211,7 @@ def main() -> int:
         _write(work / "p-gart.txt", f"reality 2\ntransform-proof\nsource-foundation sha256 {fgs}\ntarget-foundation sha256 {fgn}\nsource-table sha256 {hgs}\ntarget-table sha256 {hgn}\nepsilon 0.5\nshift equivalence-span discards-source perturbation_robustness discards-target shortcut\nprobe model-clears-bar Gemma2-9b 80\n")
         run_expect(14, f"outcome=FRAME-ARTIFACT foundation={fgs}", "Gemma2-9b >= 80% breaks across NoOp -> FRAME-ARTIFACT",
                    "verify-proof", "p-gart.txt", "gsm-s.tsv", "gsm-n.tsv")
-        run_expect(3, "rule=F11 condition=symmetric-morphism", "undermine-transform refuses undermining static-gsm8k via symmetric equivalence-span",
+        run_expect(19, f"outcome=VALID-LOCAL-ONLY foundation={fgs}", "undermine-transform demotes Gemma2-9b >= 80% to VALID-LOCAL-ONLY",
                    "undermine-transform", "ledger", "p-gart.txt", _sign(work, "p-gart.txt", "reality-transform-1"), KEY_TRANSFORM, "gsm-s.tsv", "gsm-n.tsv")
         run_expect(0, "matching-1=8 rows-1=21", "Open-weights math readiness stays HOLDS (8/21, foundation intact)",
                    "check", "ledger", "q-go.txt", "gsm-open.tsv")
@@ -255,9 +255,9 @@ def main() -> int:
         subprocess.run([sys.executable, str(V2), "propose", "ledger", "q-emb.txt", "emb.tsv"], cwd=work, capture_output=True, check=False)
         subprocess.run([sys.executable, str(V2), "adopt", "ledger", "q-emb.txt", _sign(work, "q-emb.txt", "reality-adopt-1"), KEY_ADOPT, "emb.tsv"], cwd=work, capture_output=True, check=False)
         _write(work / "p-emb.txt", f"reality 2\ntransform-proof\nsource-foundation sha256 {femb}\ntarget-foundation sha256 {fmic}\nsource-table sha256 {hemb}\ntarget-table sha256 {hmic}\nepsilon 1e-9\nshift embedded-projection discards env_hidden\nprobe has-open-future\n")
-        run_expect(11, f"outcome=UNDERMINED foundation={femb}", "Asymmetric embedded-projection undermines embedded-view",
+        run_expect(19, f"outcome=VALID-LOCAL-ONLY foundation={femb}", "Embedded-projection demotes has-open-future to VALID-LOCAL-ONLY",
                    "undermine-transform", "ledger", "p-emb.txt", _sign(work, "p-emb.txt", "reality-transform-1"), KEY_TRANSFORM, "emb.tsv", "mic.tsv")
-        run_expect(12, f"undermined-foundation={femb} undermines=1", "Downstream embedded measure cascades to HOLDS-UNDERMINED (live blob replay)",
+        run_expect(0, "outcome=HOLDS ", "Unrelated embedded reward measure stays HOLDS (foundation intact)",
                    "check", "ledger", "q-emb.txt", "emb.tsv")
 
         # ------------------------------------------------------------------
@@ -283,7 +283,8 @@ def main() -> int:
         # 5. PROBABILISTIC / DISTRIBUTIONAL FRAMES: n=12 vs n=2000 & Log/Linear
         # ------------------------------------------------------------------
         print("\n5. Probabilistic Frames (Sampling resolution n=12 vs n=2000 + Linear<->Log Jensen flip):")
-        for nm, vals in (("ta.tsv", (0.50, 0.50)), ("tb.tsv", (0.56, 0.56)),
+        for nm, vals in (("ta.tsv", PR._det_noisy_samples(0.50, 0.35, 200)),
+                         ("tb.tsv", PR._det_noisy_samples(0.56, 0.35, 200)),
                          ("o12.tsv", PR._det_noisy_samples(0.50, 0.35, 12)),
                          ("o2k.tsv", PR._det_noisy_samples(0.50, 0.35, 2000))):
             _write(work / nm, "entity\tsample\n" + "\n".join(f"Y\t{v:.12g}" for v in vals) + "\n")

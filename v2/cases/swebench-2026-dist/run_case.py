@@ -18,15 +18,15 @@ Drives unmodified v2/reality_v2.py directly on the raw empirical samples:
     - verify-proof (dist-median-beats) -> REFUSED condition=probe-is-invariant (exit 3)
     - verify-proof (false direction)   -> REFUSED condition=claim-not-true-in-source (exit 3)
     - adopt-shift + check-probe        -> FRAME-ARTIFACT (14) vs INVARIANT-UNDER (16)
-    - undermine-transform              -> REFUSED condition=symmetric-morphism (exit 3); foundation intact, measure HOLDS (exit 0)
+    - undermine-transform              -> VALID-LOCAL-ONLY (exit 19) for the mean-cost claim only; foundation intact, measure HOLDS (exit 0)
 
-  Part B (Real Statistical Resolution & Leaderboard Noise, 500 real 0/1 outcomes):
-    - Welch test via DistEngine:
-        claude-4-6-opus (75.6%) vs gpt-5-2-high (72.8%)      -> TIE_IN_NOISE (p = 0.3118)
-        claude-4-6-opus (75.6%) vs deepseek-3-2-high (70.0%) -> A_BEATS_B    (p = 0.0464)
-    - compare-models (projection dist-noise) using observed=opus vs candidates=[gpt, deepseek]:
-        first 50 real issues  -> UNDERDETERMINED (exit 17, passing=2 tested=2)
-        all 500 real issues   -> UNCONTESTED     (exit 15, passing=1 tested=2)
+  Part B (Paired binary outcomes on the exact same 500 GitHub issues):
+    - Exact McNemar / binomial test on discordant pairs via DistEngine:
+        claude-4-6-opus vs gpt-5-2-high      -> TIE_IN_NOISE
+        claude-4-6-opus vs deepseek-3-2-high -> A_BEATS_B
+        gpt-5-2-high vs deepseek-3-2-high    -> TIE_IN_NOISE
+    - Unpaired exact Welch Student-t is reported as a contrast, not as ground truth.
+    - No model is treated as the observed reality for compare-models.
 
 Zero edits to v2/kernel.py or v2/reality_v2.py. Pure Python stdlib + ssh-keygen.
 """
@@ -139,31 +139,38 @@ def main() -> int:
 
     checks: list[tuple[str, bool, str]] = []
 
-    # Part B (direct DistEngine Welch checks on real 500-issue 0/1 outcomes)
+    # Part B (paired McNemar on the exact same 500 issues; Welch is an unpaired contrast)
     opus_500 = tuple(1.0 if models["claude-4-6-opus"][k]["resolved"] else 0.0 for k in keys)
     gpt_500 = tuple(1.0 if models["gpt-5-2-high"][k]["resolved"] else 0.0 for k in keys)
     ds_500 = tuple(1.0 if models["deepseek-3-2-high"][k]["resolved"] else 0.0 for k in keys)
-
-    p_opus_gpt = PR._welch_p_value(opus_500, gpt_500)
-    p_opus_ds = PR._welch_p_value(opus_500, ds_500)
-    p_opus_ds_50 = PR._welch_p_value(opus_500[:50], ds_500[:50])
 
     f_500 = PR.DistFrame("SWE500", "samples", ("opus", "gpt", "deepseek"), "resolved", epsilon=1e-4, alpha=0.05)
     r_500 = PR.DistReading(f_500, {"opus": opus_500, "gpt": gpt_500, "deepseek": ds_500})
     f_50 = PR.DistFrame("SWE50", "samples", ("opus", "gpt", "deepseek"), "resolved", epsilon=1e-4, alpha=0.05)
     r_50 = PR.DistReading(f_50, {"opus": opus_500[:50], "gpt": gpt_500[:50], "deepseek": ds_500[:50]})
 
-    v_opus_gpt = PR._eval_dist_probe(PR.StatisticallyBeats("opus", "gpt"), r_500)
-    v_opus_ds_500 = PR._eval_dist_probe(PR.StatisticallyBeats("opus", "deepseek"), r_500)
-    v_opus_ds_50 = PR._eval_dist_probe(PR.StatisticallyBeats("opus", "deepseek"), r_50)
+    p_m_opus_gpt = PR._mcnemar_exact_p_value(opus_500, gpt_500)
+    p_m_opus_ds = PR._mcnemar_exact_p_value(opus_500, ds_500)
+    p_m_gpt_ds = PR._mcnemar_exact_p_value(gpt_500, ds_500)
+    p_m_opus_ds_50 = PR._mcnemar_exact_p_value(opus_500[:50], ds_500[:50])
+    v_p_opus_gpt = PR._eval_dist_probe(PR.PairedStatisticallyBeats("opus", "gpt"), r_500)
+    v_p_opus_ds = PR._eval_dist_probe(PR.PairedStatisticallyBeats("opus", "deepseek"), r_500)
+    v_p_gpt_ds = PR._eval_dist_probe(PR.PairedStatisticallyBeats("gpt", "deepseek"), r_500)
+    v_p_opus_ds_50 = PR._eval_dist_probe(PR.PairedStatisticallyBeats("opus", "deepseek"), r_50)
 
-    print(f"  Welch test (500 issues): opus vs gpt      -> {v_opus_gpt} (p={p_opus_gpt:.4f})")
-    print(f"  Welch test (500 issues): opus vs deepseek -> {v_opus_ds_500} (p={p_opus_ds:.4f})")
-    print(f"  Welch test ( 50 issues): opus vs deepseek -> {v_opus_ds_50} (p={p_opus_ds_50:.4f})")
+    p_w_opus_gpt = PR._welch_p_value(opus_500, gpt_500)
+    p_w_opus_ds = PR._welch_p_value(opus_500, ds_500)
 
-    checks.append(("welch_opus_vs_gpt_500_tie", v_opus_gpt == "TIE_IN_NOISE", f"{v_opus_gpt} p={p_opus_gpt:.4f}"))
-    checks.append(("welch_opus_vs_deepseek_50_tie", v_opus_ds_50 == "TIE_IN_NOISE", f"{v_opus_ds_50} p={p_opus_ds_50:.4f}"))
-    checks.append(("welch_opus_vs_deepseek_500_beats", v_opus_ds_500 == "A_BEATS_B", f"{v_opus_ds_500} p={p_opus_ds:.4f}"))
+    print(f"  McNemar (500 issues): opus vs gpt      -> {v_p_opus_gpt} (p={p_m_opus_gpt:.4f})")
+    print(f"  McNemar (500 issues): opus vs deepseek -> {v_p_opus_ds} (p={p_m_opus_ds:.4f})")
+    print(f"  McNemar (500 issues): gpt vs deepseek  -> {v_p_gpt_ds} (p={p_m_gpt_ds:.4f})")
+    print(f"  McNemar ( 50 issues): opus vs deepseek -> {v_p_opus_ds_50} (p={p_m_opus_ds_50:.4f})")
+    print(f"  Welch contrast (500): opus vs gpt p={p_w_opus_gpt:.4f}; opus vs deepseek p={p_w_opus_ds:.4f}")
+
+    checks.append(("mcnemar_opus_vs_gpt_500_tie", v_p_opus_gpt == "TIE_IN_NOISE", f"{v_p_opus_gpt} p={p_m_opus_gpt:.4f}"))
+    checks.append(("mcnemar_opus_vs_deepseek_500_beats", v_p_opus_ds == "A_BEATS_B", f"{v_p_opus_ds} p={p_m_opus_ds:.4f}"))
+    checks.append(("mcnemar_gpt_vs_deepseek_500_tie", v_p_gpt_ds == "TIE_IN_NOISE", f"{v_p_gpt_ds} p={p_m_gpt_ds:.4f}"))
+    checks.append(("mcnemar_opus_vs_deepseek_50_tie", v_p_opus_ds_50 == "TIE_IN_NOISE", f"{v_p_opus_ds_50} p={p_m_opus_ds_50:.4f}"))
 
     work = Path(tempfile.mkdtemp(prefix="reality_swebench_"))
     try:
@@ -300,8 +307,9 @@ def main() -> int:
             f"target-foundation sha256 {fid_log}\n"
             f"source-table sha256 {h_lin}\n"
             f"target-table sha256 {h_log}\n"
-            "epsilon 1e-4\n"
+            "epsilon 1e-4 1e-6\n"
             "shift dist-log inverse dist-exp\n"
+            "alpha 0.05\n"
         )
         sig_e = ssh_sign(key_paths["reality-shift-1"], "reality-shift-1", edge_doc, work, "shift_log")
         rc, out = run_cli("adopt-shift", str(ledger), str(work / "shift_log.doc"), str(sig_e), ns_keys["reality-shift-1"], str(lin_tsv), str(log_tsv))
@@ -317,7 +325,7 @@ def main() -> int:
             rc, out = run_cli("check-probe", str(ledger), str(qpath))
             checks.append((qname, rc == exp_rc and exp_tok in out, f"rc={rc} {out}"))
 
-        # 5. Symmetric dist-log shift CANNOT undermine linear-mean-cost-frame foundation
+        # 5. Dist-log FRAME-ARTIFACT demotes only the mean-cost claim
         sig_u = ssh_sign(key_paths["reality-transform-1"], "reality-transform-1", p_mean_doc, work, "undermine_lin")
         rc, out = run_cli(
             "undermine-transform",
@@ -328,7 +336,21 @@ def main() -> int:
             str(lin_tsv),
             str(log_tsv),
         )
-        checks.append(("undermine_linear_mean_frame_refused", rc == 3 and "condition=symmetric-morphism" in out, f"rc={rc} {out}"))
+        checks.append(("demote_linear_mean_claim", rc == 19 and "outcome=VALID-LOCAL-ONLY" in out, f"rc={rc} {out}"))
+
+        q_mean = work / "mean_after.query"
+        q_mean.write_bytes(
+            f"reality 2\nprobe-query\nfoundation sha256 {fid_lin}\nprobe dist-mean-beats gpt-5-2-high deepseek-3-2-high\n".encode("ascii")
+        )
+        rc, out = run_cli("check-probe", str(ledger), str(q_mean))
+        checks.append(("check_probe_mean_after_demotion", rc == 19 and "outcome=VALID-LOCAL-ONLY" in out, f"rc={rc} {out}"))
+
+        q_med = work / "median_after.query"
+        q_med.write_bytes(
+            f"reality 2\nprobe-query\nfoundation sha256 {fid_lin}\nprobe dist-median-beats deepseek-3-2-high gpt-5-2-high\n".encode("ascii")
+        )
+        rc, out = run_cli("check-probe", str(ledger), str(q_med))
+        checks.append(("check_probe_median_still_invariant", rc == 16 and "outcome=INVARIANT-UNDER" in out, f"rc={rc} {out}"))
 
         # 6. Downstream measure remains HOLDS (foundation intact)
         rc, out = run_cli("check", str(ledger), str(meas_path), str(claim_tsv))
@@ -344,33 +366,6 @@ def main() -> int:
             rc == 13 and "undermined=no" in out and "measures=1" in out,
             f"rc={rc} {out.splitlines()[0]}",
         ))
-
-        # --- PART B: Real Sampling-Noise Resolution via compare-models (projection dist-noise) ---
-        # Observed = real claude-4-6-opus 0/1 outcomes; Candidates = real gpt-5-2-high & deepseek-3-2-high
-        for tag, n_slice, exp_rc, exp_tok in [
-            ("compare_50_underdetermined", 50, 17, "outcome=UNDERDETERMINED"),
-            ("compare_500_uncontested", 500, 15, "outcome=UNCONTESTED"),
-        ]:
-            obs_p = work / f"obs_{n_slice}.tsv"
-            gpt_p = work / f"gpt_{n_slice}.tsv"
-            ds_p = work / f"ds_{n_slice}.tsv"
-            h_obs = write_dist_tsv(obs_p, [("swe_verified", v) for v in opus_500[:n_slice]])
-            h_gpt = write_dist_tsv(gpt_p, [("swe_verified", v) for v in gpt_500[:n_slice]])
-            h_ds = write_dist_tsv(ds_p, [("swe_verified", v) for v in ds_500[:n_slice]])
-
-            spec_doc = (
-                "reality 2\n"
-                "model-comparison\n"
-                f"observed-table sha256 {h_obs}\n"
-                "epsilon 1e-4\n"
-                "projection dist-noise discards sampling_noise\n"
-                f"candidate-table sha256 {h_gpt}\n"
-                f"candidate-table sha256 {h_ds}\n"
-            )
-            spec_p = work / f"{tag}.spec"
-            spec_p.write_bytes(spec_doc.encode("ascii"))
-            rc, out = run_cli("compare-models", str(spec_p), str(obs_p), str(gpt_p), str(ds_p))
-            checks.append((tag, rc == exp_rc and exp_tok in out, f"rc={rc} {out}"))
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
