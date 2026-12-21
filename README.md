@@ -1,17 +1,34 @@
-# Reality v2 (Local `v2-only` Branch)
+# Reality
 
-This local `v2-only` branch contains only **Reality v2** under [v2/](v2/). All v1 files (`reality.py`, `test_reality.py`, `run_demo.py`, `SPEC.md`, etc.) have been removed from this branch; the 8 data TSVs used by v2 live in `v2/tables/`.
+Deterministic, stdlib-only Python ledger and frame-invariance verifier backed by OpenSSH signatures.
 
-See [v2/README.md](v2/README.md) and [v2/SPEC.md](v2/SPEC.md) for the exact wire formats, closed output vocabulary (`state()`, `KINDS`, `RULES`, `CONDITIONS`, `SLOTS`), exit codes (`0`–`18`), hardening guarantees, and trust boundaries.
+The current implementation lives under [v2/](v2/), with the 8 data TSVs in `v2/tables/`. The previous v1 codebase is preserved in git history under tag `v1-archive`.
+
+See [v2/README.md](v2/README.md) and [v2/SPEC.md](v2/SPEC.md) for the exact wire formats, closed output vocabulary (`state()`, `KINDS`, `RULES`, `CONDITIONS`, `SLOTS`), exit codes (`0`–`18`), and hardening guarantees.
 
 ## What is built
 
-- `v2/reality_v2.py`: 1,745 lines, Python 3.10+ standard library only + OpenSSH `ssh-keygen`.
-- `v2/kernel.py`: 433 lines (shared `GraphKernel`, `Verdict`, `Refusal`).
-- Five domain modules: `v2/frames.py` (541), `v2/domain_agent_observer.py` (474), `v2/domain_ai_eval.py` (420), `v2/expr_domain.py` (469), `v2/prob_domain.py` (600).
-- Five isolated OpenSSH namespaces (`reality-adopt-1`, `reality-foundation-1`, `reality-undermine-1`, `reality-transform-1`, `reality-shift-1`), with mandatory `namespaces="..."` pinning in `ledger/adopters`.
+- `v2/reality_v2.py` — CLI and ledger implementation (Python 3.10+ standard library + OpenSSH `ssh-keygen`, zero third-party dependencies).
+- `v2/kernel.py` — shared `GraphKernel`, `Verdict`, and `Refusal` primitives.
+- Five domain modules: `v2/frames.py`, `v2/domain_agent_observer.py`, `v2/domain_ai_eval.py`, `v2/expr_domain.py`, and `v2/prob_domain.py`.
+- Five isolated OpenSSH signing namespaces (`reality-adopt-1`, `reality-foundation-1`, `reality-undermine-1`, `reality-transform-1`, `reality-shift-1`), with mandatory `namespaces="..."` pinning in `ledger/adopters`.
 - Fail-closed blob replay for `undermine`, `transform-undermine`, and `shift-adoption`.
-- Symmetric shifts/spans report `FRAME-ARTIFACT` via `verify-proof`/`check-probe` and are refused for whole-foundation `undermine-transform`.
+
+## Semantics & Scope
+
+- `verify-proof` and `check-probe` flag symmetric shifts and spans as `FRAME-ARTIFACT` (exit `14`).
+- `undermine-transform` knocks down a foundation only for the asymmetric `embedded-projection` morphism with a boolean `True -> False` probe. Symmetric shifts/spans (such as Demo 2 / GSM8K) are refused with `symmetric-morphism`, and non-boolean probes (such as `dist-stat-beats`, which returns a 3-way string) are refused with `non-boolean-probe`.
+- Custody operates on whole foundations (no per-claim undermine). On a v1 `share-agrees` mismatch, the `reality-undermine-1` key holder chooses which side's foundation is undermined.
+
+## Trust Boundaries
+
+1. `ledger/log` is append-only and unchained (no hash chain over log entries).
+2. Equivalence provenance for `eval_span` and `dist_span` is not externally verified by the ledger.
+3. CLI unit labels are placeholders rather than a full dimensional-analysis system.
+4. `embedded-projection` discard labels are carried as metadata.
+5. `prob_domain._welch_p_value` uses a Welch normal approximation rather than an exact Student-t CDF.
+6. Multi-namespace entries in `ledger/adopters` are governed by the pinned `namespaces="..."` list.
+7. Legacy `decode("ascii", "replace")` behavior is retained in `form()` and `_lines()`.
 
 ## Quickstart
 
