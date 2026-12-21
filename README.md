@@ -1,6 +1,6 @@
 # Reality
 
-Deterministic, stdlib-only Python ledger and frame-invariance verifier backed by OpenSSH signatures.
+This is a deterministic, stdlib-only Python ledger and frame-invariance verifier backed by OpenSSH signatures.
 
 The current implementation lives under [v2/](v2/), with the 8 data TSVs in `v2/tables/`. The previous v1 codebase is preserved in git history under tag `v1-archive`.
 
