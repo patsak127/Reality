@@ -18,7 +18,7 @@ Drives unmodified v2/reality_v2.py directly on the raw empirical samples:
     - verify-proof (dist-median-beats) -> REFUSED condition=probe-is-invariant (exit 3)
     - verify-proof (false direction)   -> REFUSED condition=claim-not-true-in-source (exit 3)
     - adopt-shift + check-probe        -> FRAME-ARTIFACT (14) vs INVARIANT-UNDER (16)
-    - undermine-transform              -> UNDERMINED (exit 11) + HOLDS-UNDERMINED cascade (exit 12)
+    - undermine-transform              -> REFUSED condition=symmetric-morphism (exit 3); foundation intact, measure HOLDS (exit 0)
 
   Part B (Real Statistical Resolution & Leaderboard Noise, 500 real 0/1 outcomes):
     - Welch test via DistEngine:
@@ -169,14 +169,26 @@ def main() -> int:
     try:
         ledger = work / "ledger"
         ledger.mkdir()
-        key = work / "adopter_ed25519"
-        subprocess.run(
-            ["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "swe-adopter", "-f", str(key)],
-            check=True,
-            capture_output=True,
-        )
-        pub = Path(f"{key}.pub").read_text(encoding="ascii").strip()
-        (ledger / "adopters").write_text(f"swe-adopter {pub}\n", encoding="ascii")
+        ns_keys = {
+            "reality-adopt-1": "swe-adopt",
+            "reality-foundation-1": "swe-found",
+            "reality-undermine-1": "swe-undermine",
+            "reality-transform-1": "swe-transform",
+            "reality-shift-1": "swe-shift",
+        }
+        key_paths: dict[str, Path] = {}
+        adopters_lines = []
+        for ns, kid in ns_keys.items():
+            kp = work / f"{kid}_ed25519"
+            subprocess.run(
+                ["ssh-keygen", "-t", "ed25519", "-N", "", "-C", kid, "-f", str(kp)],
+                check=True,
+                capture_output=True,
+            )
+            pub = Path(f"{kp}.pub").read_text(encoding="ascii").strip()
+            adopters_lines.append(f'{kid} namespaces="{ns}" {pub}')
+            key_paths[ns] = kp
+        (ledger / "adopters").write_text("\n".join(adopters_lines) + "\n", encoding="ascii")
 
         # --- PART A: Real Jensen Linear <-> Log Cost Flip via unmodified v2/reality_v2.py ---
         lin_rows: list[tuple[str, float]] = []
@@ -214,8 +226,8 @@ def main() -> int:
         fid_log = sha256_bytes(f_log_doc.encode("ascii"))
 
         for name, doc in [("f_lin", f_lin_doc), ("f_log", f_log_doc)]:
-            sig = ssh_sign(key, "reality-foundation-1", doc, work, name)
-            rc, out = run_cli("adopt-foundation", str(ledger), str(work / f"{name}.doc"), str(sig), "swe-adopter")
+            sig = ssh_sign(key_paths["reality-foundation-1"], "reality-foundation-1", doc, work, name)
+            rc, out = run_cli("adopt-foundation", str(ledger), str(work / f"{name}.doc"), str(sig), ns_keys["reality-foundation-1"])
             checks.append((f"adopt_{name}", rc == 9, f"rc={rc} {out}"))
 
         for name, fid, th in [
@@ -224,8 +236,8 @@ def main() -> int:
             ("tag_claim", fid_lin, h_claim),
         ]:
             doc = f"reality 1\ntag\ntable sha256 {th}\nrests-on sha256 {fid}\n"
-            sig = ssh_sign(key, "reality-foundation-1", doc, work, name)
-            rc, out = run_cli("tag", str(ledger), str(work / f"{name}.doc"), str(sig), "swe-adopter")
+            sig = ssh_sign(key_paths["reality-foundation-1"], "reality-foundation-1", doc, work, name)
+            rc, out = run_cli("tag", str(ledger), str(work / f"{name}.doc"), str(sig), ns_keys["reality-foundation-1"])
             checks.append((name, rc == 9, f"rc={rc} {out}"))
 
         # Adopt downstream v1 measure tagged on linear-mean-cost-frame
@@ -242,8 +254,8 @@ def main() -> int:
         rc, out = run_cli("propose", str(ledger), str(meas_path), str(claim_tsv))
         checks.append(("propose_cost_measure", rc == 8, f"rc={rc} {out}"))
 
-        sig_m = ssh_sign(key, "reality-adopt-1", meas_doc, work, "adopt_m")
-        rc, out = run_cli("adopt", str(ledger), str(meas_path), str(sig_m), "swe-adopter", str(claim_tsv))
+        sig_m = ssh_sign(key_paths["reality-adopt-1"], "reality-adopt-1", meas_doc, work, "adopt_m")
+        rc, out = run_cli("adopt", str(ledger), str(meas_path), str(sig_m), ns_keys["reality-adopt-1"], str(claim_tsv))
         checks.append(("adopt_cost_measure", rc == 9, f"rc={rc} {out}"))
 
         rc, out = run_cli("check", str(ledger), str(meas_path), str(claim_tsv))
@@ -291,8 +303,8 @@ def main() -> int:
             "epsilon 1e-4\n"
             "shift dist-log inverse dist-exp\n"
         )
-        sig_e = ssh_sign(key, "reality-shift-1", edge_doc, work, "shift_log")
-        rc, out = run_cli("adopt-shift", str(ledger), str(work / "shift_log.doc"), str(sig_e), "swe-adopter", str(lin_tsv), str(log_tsv))
+        sig_e = ssh_sign(key_paths["reality-shift-1"], "reality-shift-1", edge_doc, work, "shift_log")
+        rc, out = run_cli("adopt-shift", str(ledger), str(work / "shift_log.doc"), str(sig_e), ns_keys["reality-shift-1"], str(lin_tsv), str(log_tsv))
         checks.append(("adopt_dist_log_shift", rc == 9, f"rc={rc} {out}"))
 
         for qname, pline, exp_rc, exp_tok in [
@@ -305,31 +317,31 @@ def main() -> int:
             rc, out = run_cli("check-probe", str(ledger), str(qpath))
             checks.append((qname, rc == exp_rc and exp_tok in out, f"rc={rc} {out}"))
 
-        # 5. Undermine linear-mean-cost-frame via byte-verified Jensen flip proof
-        sig_u = ssh_sign(key, "reality-transform-1", p_mean_doc, work, "undermine_lin")
+        # 5. Symmetric dist-log shift CANNOT undermine linear-mean-cost-frame foundation
+        sig_u = ssh_sign(key_paths["reality-transform-1"], "reality-transform-1", p_mean_doc, work, "undermine_lin")
         rc, out = run_cli(
             "undermine-transform",
             str(ledger),
             str(work / "undermine_lin.doc"),
             str(sig_u),
-            "swe-adopter",
+            ns_keys["reality-transform-1"],
             str(lin_tsv),
             str(log_tsv),
         )
-        checks.append(("undermine_linear_mean_frame", rc == 11 and "outcome=UNDERMINED" in out, f"rc={rc} {out}"))
+        checks.append(("undermine_linear_mean_frame_refused", rc == 3 and "condition=symmetric-morphism" in out, f"rc={rc} {out}"))
 
-        # 6. Downstream measure cascades to HOLDS-UNDERMINED (live blob replay!)
+        # 6. Downstream measure remains HOLDS (foundation intact)
         rc, out = run_cli("check", str(ledger), str(meas_path), str(claim_tsv))
         checks.append((
-            "cascade_holds_undermined",
-            rc == 12 and "outcome=HOLDS-UNDERMINED" in out,
+            "measure_remains_holds",
+            rc == 0 and "outcome=HOLDS " in out,
             f"rc={rc} {out}",
         ))
 
         rc, out = run_cli("impact", str(ledger), fid_lin)
         checks.append((
-            "impact_reports_undermined_measure",
-            rc == 13 and "undermined=yes" in out and "measures=1" in out,
+            "impact_reports_foundation_intact",
+            rc == 13 and "undermined=no" in out and "measures=1" in out,
             f"rc={rc} {out.splitlines()[0]}",
         ))
 

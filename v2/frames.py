@@ -302,11 +302,14 @@ def _apply_proj_op(op: ClosedProjOp, reading: Reading, target_frame: Frame) -> R
             # Phase angle alpha = angle between (Venus->Sun) and (Venus->Observer)
             vs = (sx - vx, sy - vy, sz - vz)
             vo = (ox - vx, oy - vy, oz - vz)
-            n_vs = math.sqrt(vs[0] ** 2 + vs[1] ** 2 + vs[2] ** 2)
-            n_vo = math.sqrt(vo[0] ** 2 + vo[1] ** 2 + vo[2] ** 2)
+            n_vs = math.hypot(vs[0], vs[1], vs[2])
+            n_vo = math.hypot(vo[0], vo[1], vo[2])
             if n_vs == 0.0 or n_vo == 0.0:
                 raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "coincident Sun/Venus/Observer in SkyAnglesOp")
-            cos_a = max(-1.0, min(1.0, (vs[0] * vo[0] + vs[1] * vo[1] + vs[2] * vo[2]) / (n_vs * n_vo)))
+            dot = (vs[0] / n_vs) * (vo[0] / n_vo) + (vs[1] / n_vs) * (vo[1] / n_vo) + (vs[2] / n_vs) * (vo[2] / n_vo)
+            if not math.isfinite(dot):
+                raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite phase angle in SkyAnglesOp")
+            cos_a = max(-1.0, min(1.0, dot))
             phases.append(50.0 * (1.0 + cos_a))  # illuminated percent 0..100 matching JPL Horizons Q10
         out["venus_phase"] = phases
     return Reading(target_frame, reading.times, {k: tuple(v) for k, v in out.items()})
@@ -359,11 +362,12 @@ ClosedProbe = Union[
 
 
 def _wrap_deg(delta: float) -> float:
-    while delta > 180.0:
-        delta -= 360.0
-    while delta < -180.0:
-        delta += 360.0
-    return delta
+    if not math.isfinite(delta):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite angle delta")
+    out = (delta + 180.0) % 360.0 - 180.0
+    if out == -180.0 and delta > 0.0:
+        return 180.0
+    return out
 
 
 def _eval_probe(probe: ClosedProbe, reading: Reading) -> object:
@@ -384,17 +388,22 @@ def _eval_probe(probe: ClosedProbe, reading: Reading) -> object:
         if reading.frame.kind != "kinematic":
             raise Refusal("REFUSED_UNSUPPORTED_OP", "BodyAtRest requires kinematic frame")
         series = reading.get(probe.body)
-        max_v = max(math.sqrt(vx * vx + vy * vy + vz * vz) for _, _, _, vx, vy, vz in series)
+        max_v = max(math.hypot(vx, vy, vz) for _, _, _, vx, vy, vz in series)
+        if not math.isfinite(max_v):
+            raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite speed in BodyAtRest")
         return max_v <= reading.frame.epsilon
 
     if isinstance(probe, PairwiseDistance):
         if reading.frame.kind != "kinematic":
             raise Refusal("REFUSED_UNSUPPORTED_OP", "PairwiseDistance requires kinematic frame")
         sa, sb = reading.get(probe.body_a), reading.get(probe.body_b)
-        return tuple(
-            math.sqrt((ax - bx) ** 2 + (ay - by) ** 2 + (az - bz) ** 2)
+        dists = tuple(
+            math.hypot(ax - bx, ay - by, az - bz)
             for (ax, ay, az, *_), (bx, by, bz, *_) in zip(sa, sb)
         )
+        if not all(math.isfinite(d) for d in dists):
+            raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite distance in PairwiseDistance")
+        return dists
 
     if isinstance(probe, TriangleAngle):
         if reading.frame.kind != "kinematic":
@@ -404,12 +413,17 @@ def _eval_probe(probe: ClosedProbe, reading: Reading) -> object:
         for (ax, ay, az, *_), (vx, vy, vz, *_), (bx, by, bz, *_) in zip(sa, sv, sb):
             u = (ax - vx, ay - vy, az - vz)
             w = (bx - vx, by - vy, bz - vz)
-            nu = math.sqrt(u[0] ** 2 + u[1] ** 2 + u[2] ** 2)
-            nw = math.sqrt(w[0] ** 2 + w[1] ** 2 + w[2] ** 2)
+            nu = math.hypot(u[0], u[1], u[2])
+            nw = math.hypot(w[0], w[1], w[2])
             if nu == 0.0 or nw == 0.0:
                 raise Refusal("REFUSED_DEGENERATE_GEOMETRY",
                               f"coincident bodies in TriangleAngle({probe.body_a}, {probe.vertex}, {probe.body_b})")
-            cos_t = max(-1.0, min(1.0, (u[0] * w[0] + u[1] * w[1] + u[2] * w[2]) / (nu * nw)))
+            if not (math.isfinite(nu) and math.isfinite(nw)):
+                raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite vector norm in TriangleAngle")
+            dot = (u[0] / nu) * (w[0] / nw) + (u[1] / nu) * (w[1] / nw) + (u[2] / nu) * (w[2] / nw)
+            if not math.isfinite(dot):
+                raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite angle in TriangleAngle")
+            cos_t = max(-1.0, min(1.0, dot))
             angles.append(math.degrees(math.acos(cos_t)))
         return tuple(angles)
 
@@ -418,7 +432,10 @@ def _eval_probe(probe: ClosedProbe, reading: Reading) -> object:
             raise Refusal("REFUSED_UNSUPPORTED_OP", "SpatialDistance requires spacetime frame")
         _, ax, ay, az = reading.get(probe.event_a)
         _, bx, by, bz = reading.get(probe.event_b)
-        return math.sqrt((bx - ax) ** 2 + (by - ay) ** 2 + (bz - az) ** 2)
+        dist = math.hypot(bx - ax, by - ay, bz - az)
+        if not math.isfinite(dist):
+            raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite distance in SpatialDistance")
+        return dist
 
     if isinstance(probe, SpacetimeInterval):
         if reading.frame.kind != "spacetime":
@@ -428,8 +445,14 @@ def _eval_probe(probe: ClosedProbe, reading: Reading) -> object:
         ta, ax, ay, az = reading.get(probe.event_a)
         tb, bx, by, bz = reading.get(probe.event_b)
         dt = tb - ta
-        dr2 = (bx - ax) ** 2 + (by - ay) ** 2 + (bz - az) ** 2
-        return (probe.c * dt) ** 2 - dr2
+        try:
+            dr = math.hypot(bx - ax, by - ay, bz - az)
+            interval = (probe.c * dt) ** 2 - dr * dr
+        except OverflowError:
+            raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "overflow in SpacetimeInterval")
+        if not math.isfinite(interval):
+            raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite result in SpacetimeInterval")
+        return interval
 
     raise Refusal("REFUSED_UNSUPPORTED_OP", f"unknown probe: {type(probe).__name__}")
 
@@ -467,7 +490,7 @@ def _probe_equal(v1: object, v2: object, eps: float) -> bool:
     if _is_num(v1) and _is_num(v2):
         return abs(float(v1) - float(v2)) <= eps
     if isinstance(v1, tuple) and isinstance(v2, tuple) and len(v1) == len(v2):
-        return all(abs(float(x) - float(y)) <= eps for x, y in zip(v1, v2))
+        return all(_is_num(x) and _is_num(y) and abs(float(x) - float(y)) <= eps for x, y in zip(v1, v2))
     return False
 
 

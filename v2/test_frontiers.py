@@ -147,6 +147,42 @@ class FrontierAdversarialTest(unittest.TestCase):
     def test_09_prob_full_4_stage_proof_runs_cleanly(self) -> None:
         PR.run_prob_proof()
 
+    def test_10_hardening_float_overflow_and_z_crit_precision_refusals(self) -> None:
+        fe = EX.ExprFrame("EO", ("x",), ("u",), 1e-6)
+        re_big = EX.ExprReading(fe, {"x": (1e308, 1e308)})
+        with self.assertRaises(Refusal) as ctx1:
+            EX._eval_expr_probe(EX.ExprProbe(EX.Var("x"), reducer="mean"), re_big)
+        self.assertEqual(ctx1.exception.code, "REFUSED_DEGENERATE_GEOMETRY")
+
+        with self.assertRaises(Refusal) as ctx2:
+            PR._two_sided_z_crit(1e-30)
+        self.assertEqual(ctx2.exception.code, "REFUSED_BAD_SCHEMA")
+
+        # 1e200 spread now computes cleanly via math.hypot without OverflowError
+        pe = PR.DistEngine()
+        fo = PR.DistFrame("Obs", "samples", ("X",), "u", epsilon=1e-6)
+        fm = PR.DistFrame("M1", "samples", ("X",), "u", epsilon=1e-6)
+        pe.register_frame(fo)
+        pe.register_frame(fm)
+        pe.add_reading(PR.DistReading(fo, {"X": (-1e200, 1e200)}))
+        pe.add_reading(PR.DistReading(fm, {"X": (0.0, 0.0)}))
+        pe.register_projection(PR.DistProjection("P1", "M1", "Obs", PR.SamplingNoiseProjOp(), discards=("pop",)))
+        v = pe.compare_models_at("Obs", ("M1",))
+        self.assertEqual(v.kind, "UNCONTESTED")
+
+        # 1e308 vs -1e154 overflows deviation/band -> closed REFUSED_DEGENERATE_GEOMETRY
+        pe2 = PR.DistEngine()
+        fo2 = PR.DistFrame("Obs2", "samples", ("X",), "u", epsilon=1e-6)
+        fm2 = PR.DistFrame("M2", "samples", ("X",), "u", epsilon=1e-6)
+        pe2.register_frame(fo2)
+        pe2.register_frame(fm2)
+        pe2.add_reading(PR.DistReading(fo2, {"X": (-1e154, 1e154)}))
+        pe2.add_reading(PR.DistReading(fm2, {"X": (1e308, 1e308)}))
+        pe2.register_projection(PR.DistProjection("P2", "M2", "Obs2", PR.SamplingNoiseProjOp(), discards=("pop",)))
+        with self.assertRaises(Refusal) as ctx3:
+            pe2.compare_models_at("Obs2", ("M2",))
+        self.assertEqual(ctx3.exception.code, "REFUSED_DEGENERATE_GEOMETRY")
+
 
 if __name__ == "__main__":
     unittest.main()

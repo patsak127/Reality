@@ -125,5 +125,25 @@ class NonPhysicsAdversarialTest(unittest.TestCase):
         D2.run_domain2_proof()
 
 
+
+    def test_agent_exact_diff_ignores_large_epsilon_and_bool_slot(self) -> None:
+        _, _, sm_policy, z_policy = D2.simulate_world()
+        eng = D2.AgentFrameEngine()
+        f1 = D2.AgentFrame("F1", "internal_policy", epsilon=10.0)
+        f2 = D2.AgentFrame("F2", "internal_policy", epsilon=10.0)
+        eng.register_frame(f1)
+        eng.register_frame(f2)
+        eng.add_reading(D2.AgentReading(f1, sm_policy))
+        eng.add_reading(D2.AgentReading(f2, z_policy))
+        id_op = D2.BitGaugeShiftOp(1, 0, 0, 1, 0, 0)
+        with self.assertRaises(Refusal) as cm:
+            eng.register_shift(D2.AgentShift("FakeShift", "F1", "F2", id_op, id_op))
+        self.assertEqual(cm.exception.code, "REFUSED_READING_MISMATCH")
+
+        with self.assertRaises(Refusal) as cm2:
+            eng.run_local(D2.DedicatedSlotTracksSignal(slot=True), "F1")  # type: ignore[arg-type]
+        self.assertEqual(cm2.exception.code, "REFUSED_BAD_SCHEMA")
+
+
 if __name__ == "__main__":
     unittest.main()

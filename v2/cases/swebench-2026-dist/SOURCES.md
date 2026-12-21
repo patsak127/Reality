@@ -18,7 +18,7 @@ Primary source files (exact same mini-v2.0.0 harness, exact same 500 GitHub issu
 
 What run_case.py verifies against unmodified v2/reality_v2.py:
 - Part A (Real Jensen Linear <-> Log Cost Flip on all 500 real issues):
-  1. Mean cost ranking flips between linear ($0.4736 > $0.4478) and log (-1.0022 < -0.9991) scales -> FRAME-ARTIFACT (exit 14), knocking down linear-mean-cost-frame (exit 11) and cascading HOLDS-UNDERMINED (exit 12) to the downstream per-repo measure.
+  1. Mean cost ranking flips between linear ($0.4736 > $0.4478) and log (-1.0022 < -0.9991) scales -> FRAME-ARTIFACT (exit 14) on verify-proof/check-probe; undermine-transform is refused (exit 3, symmetric-morphism), leaving linear-mean-cost-frame intact (impact undermined=no) and the downstream per-repo measure HOLDS (exit 0).
   2. Median cost ranking ($0.3650 > $0.3552) survives the log transform -> REFUSED probe-is-invariant (exit 3) on verify-proof and INVARIANT-UNDER (exit 16) on check-probe.
   3. Reversing the claim direction in the source frame is refused -> REFUSED claim-not-true-in-source (exit 3).
 - Part B (Real Statistical Resolution & Leaderboard Noise on 500 real 0/1 outcomes):

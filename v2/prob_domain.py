@@ -38,19 +38,41 @@ from kernel import GraphKernel, Refusal, Verdict, _check_token, _is_num
 # ---------------------------------------------------------------------------
 
 def _mean(xs: tuple[float, ...]) -> float:
-    return sum(xs) / len(xs)
+    try:
+        out = math.fsum(xs) / len(xs)
+    except OverflowError:
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "mean overflowed to non-finite value")
+    if not math.isfinite(out):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "mean overflowed to non-finite value")
+    return out
+
+
+def _se(xs: tuple[float, ...]) -> float:
+    n = len(xs)
+    if n < 2:
+        return 0.0
+    m = _mean(xs)
+    devs = [x - m for x in xs]
+    if not all(math.isfinite(d) for d in devs):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite deviation in standard error")
+    se = math.hypot(*devs) / math.sqrt(n * (n - 1))
+    if not math.isfinite(se):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite standard error")
+    return se
 
 
 def _sample_var(xs: tuple[float, ...]) -> float:
     n = len(xs)
     if n < 2:
         return 0.0
-    m = _mean(xs)
-    return sum((x - m) ** 2 for x in xs) / (n - 1)
-
-
-def _se(xs: tuple[float, ...]) -> float:
-    return math.sqrt(_sample_var(xs) / len(xs))
+    se = _se(xs)
+    try:
+        var = se * se * n
+    except OverflowError:
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "variance overflowed to non-finite value")
+    if not math.isfinite(var):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "variance overflowed to non-finite value")
+    return var
 
 
 def _quantile(xs: tuple[float, ...], q: float) -> float:
@@ -82,6 +104,8 @@ def _wasserstein_1d(a: tuple[float, ...], b: tuple[float, ...]) -> float:
         while ib < nb and sb[ib] <= x0:
             ib += 1
         total += abs((ia / na) - (ib / nb)) * (x1 - x0)
+    if not math.isfinite(total):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite Wasserstein-1 distance")
     return total
 
 
@@ -91,6 +115,8 @@ def _norm_cdf(z: float) -> float:
 
 def _two_sided_z_crit(alpha: float) -> float:
     """Deterministic binary search for z > 0 such that 2*(1 - Phi(z)) == alpha."""
+    if not (_is_num(alpha) and 1e-15 <= alpha < 0.5):
+        raise Refusal("REFUSED_BAD_SCHEMA", "alpha must lie in [1e-15, 0.5) for float64 precision")
     lo, hi = 0.0, 10.0
     target = 1.0 - alpha / 2.0
     for _ in range(60):
@@ -103,18 +129,19 @@ def _two_sided_z_crit(alpha: float) -> float:
 
 
 def _welch_p_value(a: tuple[float, ...], b: tuple[float, ...]) -> float:
-    """Two-sided normal/Welch p-value (conservative for finite samples via t-like SE floor)."""
-    va, vb = _sample_var(a), _sample_var(b)
-    se = math.sqrt(va / len(a) + vb / len(b))
+    """Two-sided normal approximation with small-df conservatism factor (not exact Student-t CDF)."""
+    se = math.hypot(_se(a), _se(b))
     diff = abs(_mean(a) - _mean(b))
+    if not (math.isfinite(se) and math.isfinite(diff)):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite statistic in Welch test")
     if se == 0.0:
         return 0.0 if diff > 0.0 else 1.0
     t_stat = diff / se
-    # Conservative Student-t inflation factor for small df (df >= 2)
     df = min(len(a), len(b)) - 1
     if df < 30:
-        # Exact Welch-Satterthwaite conservatism: scale z-equivalent slightly for small df
         t_stat = t_stat * math.sqrt(df / (df + 2.0))
+    if not math.isfinite(t_stat):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite t-statistic in Welch test")
     return math.erfc(t_stat / math.sqrt(2.0))
 
 
@@ -426,8 +453,10 @@ class DistEngine(GraphKernel):
             for ent in obs.frame.entities:
                 osamp, psamp = obs.samples(ent), pred.samples(ent)
                 gap = abs(_mean(psamp) - _mean(osamp))
-                se_tot = math.sqrt(_sample_var(osamp) / len(osamp) + _sample_var(psamp) / len(psamp))
+                se_tot = math.hypot(_se(osamp), _se(psamp))
                 band = z_crit * se_tot + obs.frame.epsilon
+                if not (math.isfinite(gap) and math.isfinite(se_tot) and math.isfinite(band)):
+                    raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite band in compare_models_at")
                 excess = max(0.0, gap - band)
                 if excess > worst_excess:
                     worst_excess = excess

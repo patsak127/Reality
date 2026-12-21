@@ -15,9 +15,9 @@ activation tables directly into unmodified v2/reality_v2.py:
   3. Hidden-layer L2 norm probe sqrt(add(mul(h0,h0),mul(h1,h1)))
      -> REFUSED condition=probe-is-invariant (exit 3) on verify-proof
      -> INVARIANT-UNDER (exit 16) on check-probe
-  4. undermine-transform knocks down the Standard-Basis single-neuron foundation
-     (exit 11) and cascades HOLDS-UNDERMINED (exit 12, matching=150 rows=150) to
-     the downstream interpretability measure via live blob replay.
+  4. undermine-transform is refused (exit 3, condition=non-boolean-probe), leaving
+     the Standard-Basis foundation intact (impact undermined=no) and the downstream
+     interpretability measure HOLDS (exit 0, matching=150 rows=150).
 
 Zero edits to v2/kernel.py or v2/reality_v2.py. Pure Python stdlib + ssh-keygen.
 """
@@ -228,14 +228,26 @@ def main() -> int:
     try:
         ledger = work / "ledger"
         ledger.mkdir()
-        key = work / "adopter_ed25519"
-        subprocess.run(
-            ["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "case-adopter", "-f", str(key)],
-            check=True,
-            capture_output=True,
-        )
-        pub = Path(f"{key}.pub").read_text(encoding="ascii").strip()
-        (ledger / "adopters").write_text(f"case-adopter {pub}\n", encoding="ascii")
+        ns_keys = {
+            "reality-adopt-1": "case-adopt",
+            "reality-foundation-1": "case-found",
+            "reality-undermine-1": "case-undermine",
+            "reality-transform-1": "case-transform",
+            "reality-shift-1": "case-shift",
+        }
+        key_paths: dict[str, Path] = {}
+        adopters_lines = []
+        for ns, kid in ns_keys.items():
+            kp = work / f"{kid}_ed25519"
+            subprocess.run(
+                ["ssh-keygen", "-t", "ed25519", "-N", "", "-C", kid, "-f", str(kp)],
+                check=True,
+                capture_output=True,
+            )
+            pub = Path(f"{kp}.pub").read_text(encoding="ascii").strip()
+            adopters_lines.append(f'{kid} namespaces="{ns}" {pub}')
+            key_paths[ns] = kp
+        (ledger / "adopters").write_text("\n".join(adopters_lines) + "\n", encoding="ascii")
 
         # Write real activation + readout-weight TSVs (150 rows each)
         std_tsv = work / "hidden-standard.tsv"
@@ -268,8 +280,8 @@ def main() -> int:
         fid_std = sha256_bytes(f_std_doc.encode("ascii"))
         fid_rot = sha256_bytes(f_rot_doc.encode("ascii"))
         for name, doc in [("f_std", f_std_doc), ("f_rot", f_rot_doc)]:
-            sig = ssh_sign(key, "reality-foundation-1", doc, work, name)
-            rc, out = run_cli("adopt-foundation", str(ledger), str(work / f"{name}.doc"), str(sig), "case-adopter")
+            sig = ssh_sign(key_paths["reality-foundation-1"], "reality-foundation-1", doc, work, name)
+            rc, out = run_cli("adopt-foundation", str(ledger), str(work / f"{name}.doc"), str(sig), ns_keys["reality-foundation-1"])
             checks.append((f"adopt_{name}", rc == 9, f"rc={rc} {out}"))
 
         # Tag activation tables and downstream interpretability claim table
@@ -279,8 +291,8 @@ def main() -> int:
             ("tag_claim", fid_std, h_claim),
         ]:
             doc = f"reality 1\ntag\ntable sha256 {th}\nrests-on sha256 {fid}\n"
-            sig = ssh_sign(key, "reality-foundation-1", doc, work, name)
-            rc, out = run_cli("tag", str(ledger), str(work / f"{name}.doc"), str(sig), "case-adopter")
+            sig = ssh_sign(key_paths["reality-foundation-1"], "reality-foundation-1", doc, work, name)
+            rc, out = run_cli("tag", str(ledger), str(work / f"{name}.doc"), str(sig), ns_keys["reality-foundation-1"])
             checks.append((name, rc == 9, f"rc={rc} {out}"))
 
         # Propose & adopt downstream v1 measure claiming neuron 0 matches Iris-setosa on >= 145/150
@@ -296,8 +308,8 @@ def main() -> int:
         rc, out = run_cli("propose", str(ledger), str(meas_path), str(claim_tsv))
         checks.append(("propose_neuron0_measure", rc == 8, f"rc={rc} {out}"))
 
-        sig_m = ssh_sign(key, "reality-adopt-1", meas_doc, work, "adopt_m")
-        rc, out = run_cli("adopt", str(ledger), str(meas_path), str(sig_m), "case-adopter", str(claim_tsv))
+        sig_m = ssh_sign(key_paths["reality-adopt-1"], "reality-adopt-1", meas_doc, work, "adopt_m")
+        rc, out = run_cli("adopt", str(ledger), str(meas_path), str(sig_m), ns_keys["reality-adopt-1"], str(claim_tsv))
         checks.append(("adopt_neuron0_measure", rc == 9, f"rc={rc} {out}"))
 
         rc, out = run_cli("check", str(ledger), str(meas_path), str(claim_tsv))
@@ -362,8 +374,8 @@ def main() -> int:
             "epsilon 1e-6\n"
             f"{shift_line}\n"
         )
-        sig_e = ssh_sign(key, "reality-shift-1", edge_doc, work, "shift_edge")
-        rc, out = run_cli("adopt-shift", str(ledger), str(work / "shift_edge.doc"), str(sig_e), "case-adopter", str(std_tsv), str(rot_tsv))
+        sig_e = ssh_sign(key_paths["reality-shift-1"], "reality-shift-1", edge_doc, work, "shift_edge")
+        rc, out = run_cli("adopt-shift", str(ledger), str(work / "shift_edge.doc"), str(sig_e), ns_keys["reality-shift-1"], str(std_tsv), str(rot_tsv))
         checks.append(("adopt_orthogonal_shift", rc == 9, f"rc={rc} {out}"))
 
         # 5. Query multi-frame probes directly over the ledger shift graph (check-probe)
@@ -378,31 +390,31 @@ def main() -> int:
             rc, out = run_cli("check-probe", str(ledger), str(qpath))
             checks.append((qname, rc == exp_rc and exp_tok in out, f"rc={rc} {out}"))
 
-        # 6. Undermine Standard-Basis foundation via byte-verified orthogonal rotation proof
-        sig_u = ssh_sign(key, "reality-transform-1", p_h0_doc, work, "undermine_std")
+        # 6. Non-boolean probe on symmetric orthogonal rotation CANNOT undermine whole foundation
+        sig_u = ssh_sign(key_paths["reality-transform-1"], "reality-transform-1", p_h0_doc, work, "undermine_std")
         rc, out = run_cli(
             "undermine-transform",
             str(ledger),
             str(work / "undermine_std.doc"),
             str(sig_u),
-            "case-adopter",
+            ns_keys["reality-transform-1"],
             str(std_tsv),
             str(rot_tsv),
         )
-        checks.append(("undermine_standard_basis", rc == 11 and "outcome=UNDERMINED" in out, f"rc={rc} {out}"))
+        checks.append(("undermine_standard_basis_refused", rc == 3 and "condition=non-boolean-probe" in out, f"rc={rc} {out}"))
 
-        # 7. Downstream interpretability claim now reports HOLDS-UNDERMINED (live blob replay!)
+        # 7. Downstream interpretability claim remains intact (HOLDS, foundation not knocked down)
         rc, out = run_cli("check", str(ledger), str(meas_path), str(claim_tsv))
         checks.append((
-            "cascade_holds_undermined",
-            rc == 12 and "outcome=HOLDS-UNDERMINED" in out and "matching-1=150" in out,
+            "measure_remains_holds",
+            rc == 0 and "outcome=HOLDS " in out and "matching-1=150" in out,
             f"rc={rc} {out}",
         ))
 
         rc, out = run_cli("impact", str(ledger), fid_std)
         checks.append((
-            "impact_reports_undermined_measure",
-            rc == 13 and "undermined=yes" in out and "measures=1" in out,
+            "impact_reports_foundation_intact",
+            rc == 13 and "undermined=no" in out and "measures=1" in out,
             f"rc={rc} {out.splitlines()[0]}",
         ))
     finally:

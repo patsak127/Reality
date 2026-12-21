@@ -33,11 +33,11 @@ from typing import Union
 
 from kernel import GraphKernel, Refusal, Verdict, _check_token, _is_num
 
-REALITY_REPO = Path(__file__).resolve().parent.parent
-GSM_STATIC = REALITY_REPO / "tables" / "llm-gsm8k-100.tsv"
-GSM_NOOP = REALITY_REPO / "tables" / "llm-gsm-noop.tsv"
-SWE_ORIG = REALITY_REPO / "cases" / "swebench-nov2026" / "tables" / "swebench-original.tsv"
-SWE_SPEC = REALITY_REPO / "cases" / "swebench-nov2026" / "tables" / "swebench-spec-aligned.tsv"
+V2_TABLES = Path(__file__).resolve().parent / "tables"
+GSM_STATIC = V2_TABLES / "llm-gsm8k-100.tsv"
+GSM_NOOP = V2_TABLES / "llm-gsm-noop.tsv"
+SWE_ORIG = V2_TABLES / "swebench-original.tsv"
+SWE_SPEC = V2_TABLES / "swebench-spec-aligned.tsv"
 
 
 # ---------------------------------------------------------------------------

@@ -198,18 +198,18 @@ class GraphKernel:
         y = self._apply_shift(shift.forward, x, f_tgt)
         x_back = self._apply_shift(shift.inverse, y, f_src)
         rt_fwd = self._diff(x, x_back)
-        if rt_fwd > strict_eps:
+        if not (rt_fwd <= strict_eps):
             raise Refusal("REFUSED_ROUNDTRIP_FAILED",
                           f"shift '{shift.name}' failed forward round-trip: max_err={rt_fwd:.3e} > eps={strict_eps:.3e}")
         y_back = self._apply_shift(shift.forward, x_back, f_tgt)
         rt_rev = self._diff(y, y_back)
-        if rt_rev > strict_eps:
+        if not (rt_rev <= strict_eps):
             raise Refusal("REFUSED_ROUNDTRIP_FAILED",
                           f"shift '{shift.name}' failed reverse round-trip: max_err={rt_rev:.3e} > eps={strict_eps:.3e}")
 
         if shift.target in self._readings:
             tgt_err = self._diff(y, self._readings[shift.target])
-            if tgt_err > f_tgt.epsilon:
+            if not (tgt_err <= f_tgt.epsilon):
                 raise Refusal("REFUSED_READING_MISMATCH",
                               f"shift '{shift.name}' disagrees with reading in '{shift.target}': "
                               f"max_err={tgt_err:.3e} > eps={f_tgt.epsilon:.3e}")
@@ -232,14 +232,14 @@ class GraphKernel:
                 rb = self._apply_shift(edge.forward, ru, fb)
                 if b in seen:
                     cyc_err = self._diff(rb, seen[b])
-                    if cyc_err > fb.epsilon:
+                    if not (cyc_err <= fb.epsilon):
                         raise Refusal("REFUSED_CYCLE_BROKEN",
                                       f"path inconsistency closing '{shift.name}' at '{b}': "
                                       f"max_err={cyc_err:.3e} > eps={fb.epsilon:.3e}")
                 else:
                     if b in self._readings:
                         stored_err = self._diff(rb, self._readings[b])
-                        if stored_err > fb.epsilon:
+                        if not (stored_err <= fb.epsilon):
                             raise Refusal("REFUSED_READING_MISMATCH",
                                           f"path via '{shift.name}' disagrees with stored reading in '{b}'")
                     seen[b] = rb
@@ -373,20 +373,24 @@ class GraphKernel:
                         pr = self._apply_proj(proj.op, base_r, self._frames[tgt])
                         if self._diff(pr, self._readings[tgt]) <= self._frames[tgt].epsilon:
                             pair = (proj.name, tgt, pr)
-                    except Refusal:
-                        pass
+                    except Refusal as r:
+                        if r.code != "REFUSED_UNSUPPORTED_OP":
+                            raise
                 elif tgt == start_frame and src in self._readings:
                     try:
                         pr = self._apply_proj(proj.op, self._readings[src], base_r.frame)
                         if self._diff(pr, base_r) <= base_r.frame.epsilon:
                             pair = (f"{proj.name}^-1(lift)", src, self._readings[src])
-                    except Refusal:
-                        pass
+                    except Refusal as r:
+                        if r.code != "REFUSED_UNSUPPORTED_OP":
+                            raise
                 if pair is not None:
                     pname, other, other_r = pair
                     try:
                         other_val = self._eval_probe(probe, other_r)
-                    except Refusal:
+                    except Refusal as r:
+                        if r.code != "REFUSED_UNSUPPORTED_OP":
+                            raise
                         continue
                     tol = max(base_r.frame.epsilon, other_r.frame.epsilon)
                     if not self._probe_equal(base_val, other_val, tol):

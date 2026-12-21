@@ -254,7 +254,7 @@ def _eval_agent_probe(probe: AgentProbe, reading: AgentReading) -> object:
     if isinstance(probe, DedicatedSlotTracksSignal):
         if reading.frame.kind != "internal_policy":
             raise Refusal("REFUSED_UNSUPPORTED_OP", "DedicatedSlotTracksSignal requires internal_policy frame")
-        if probe.slot not in (0, 1):
+        if isinstance(probe.slot, bool) or probe.slot not in (0, 1):
             raise Refusal("REFUSED_BAD_SCHEMA", "slot must be 0 or 1")
         idx = 1 + probe.slot  # row = (ev, r0, r1, self_signal, next_action)
         return all(row[idx] == row[3] for row in reading.rows)
@@ -282,8 +282,7 @@ def _eval_agent_probe(probe: AgentProbe, reading: AgentReading) -> object:
 def _rows_exact_diff(a: AgentReading, b: AgentReading) -> float:
     if a.frame.kind != b.frame.kind or len(a.rows) != len(b.rows):
         return float("inf")
-    mismatches = sum(1 for ra, rb in zip(a.rows, b.rows) if ra != rb)
-    return float(mismatches)
+    return 0.0 if a.rows == b.rows else float("inf")
 
 
 # ---------------------------------------------------------------------------

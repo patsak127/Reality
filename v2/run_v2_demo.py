@@ -5,14 +5,15 @@ Needs Python 3.10+ and ssh-keygen (OpenSSH) on PATH. Writes nothing into the rep
 Demonstrates Rules F11 and F12 across all five domains in one ledger:
   1. Physics (real NASA/JPL 2024-25 data):
      - Anti-flip refusal (Sun cannot be knocked down with Mars retrograde)
-     - Byte-verified undermine-transform on Earth -> Jupiter cascades HOLDS-UNDERMINED (exit 12, 167/730)
+     - verify-proof flags has-retrograde Mars as FRAME-ARTIFACT (exit 14); undermine-transform refuses symmetric origin-shift (exit 3, symmetric-morphism), leaving Jupiter HOLDS (167/730) intact
      - Multi-hop 3-cycle adoption (Earth <-> Sun <-> Drift <-> Earth) -> INVARIANT-UNDER (exit 16)
   2. AI Benchmarks (real Apple GSM-Symbolic 25 LLMs):
      - Invariant probe (o1-preview > GPT-4o-mini) refused under F11 (exit 3)
-     - FrameArtifact (Gemma2-9b >= 80%) undermines static-gsm8k -> open-weights cascades HOLDS-UNDERMINED (exit 12, 8/21)
-  3. Agent vs. Observer (F_2 gauge shift & external I/O):
+     - Gemma2-9b >= 80% breaks across NoOp -> FRAME-ARTIFACT (exit 14); undermine-transform refuses symmetric equivalence-span (exit 3, symmetric-morphism), leaving open-weights HOLDS (8/21) intact
+  3. Agent vs. Observer (F_2 gauge shift, external I/O & asymmetric embedded-projection):
      - Self-Monitor vs. Feed-Forward Zombie -> UNDERDETERMINED on external I/O (exit 17)
-     - Dedicated register breaks under lossless gauge shift -> FRAME-ARTIFACT (exit 14); causal state count refused as invariant (exit 3)
+     - Dedicated register breaks under lossless gauge shift -> FRAME-ARTIFACT (exit 14)
+     - Asymmetric embedded-projection undermines embedded-view (exit 11) -> downstream measure cascades HOLDS-UNDERMINED (exit 12)
   4. General Closed Expression AST (zero domain-specific engine code):
      - Continuous neural-net orthogonal rotation: single neuron h0 -> FRAME-ARTIFACT (exit 14); dot product w.h -> invariant (exit 3)
   5. Probabilistic / Distributional Frames:
@@ -37,9 +38,19 @@ from run_proof import parse_vectors
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE / "source"
-REALITY_REPO = HERE.parent
+TABLES = HERE / "tables"
 V2 = HERE / "reality_v2.py"
-KEY_ID = "REALITY-V2-DEMO-KEY"
+NS_KEYS = {
+    "reality-adopt-1": "DEMO-ADOPT",
+    "reality-foundation-1": "DEMO-FOUND",
+    "reality-undermine-1": "DEMO-UNDERMINE",
+    "reality-transform-1": "DEMO-TRANSFORM",
+    "reality-shift-1": "DEMO-SHIFT",
+}
+KEY_ADOPT = NS_KEYS["reality-adopt-1"]
+KEY_FOUND = NS_KEYS["reality-foundation-1"]
+KEY_TRANSFORM = NS_KEYS["reality-transform-1"]
+KEY_SHIFT = NS_KEYS["reality-shift-1"]
 
 
 def _sha(path: Path) -> str:
@@ -54,8 +65,9 @@ def _sign(work: Path, name: str, namespace: str) -> str:
     sig = work / f"{name}.sig"
     if sig.exists():
         sig.unlink()
+    kid = NS_KEYS[namespace]
     subprocess.run(
-        ["ssh-keygen", "-q", "-Y", "sign", "-f", "demokey", "-n", namespace, name],
+        ["ssh-keygen", "-q", "-Y", "sign", "-f", f"key_{kid}", "-n", namespace, name],
         cwd=work, stdin=subprocess.DEVNULL, check=True,
     )
     return f"{name}.sig"
@@ -83,12 +95,15 @@ def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="reality-v2-demo."))
     try:
         (work / "ledger").mkdir()
-        subprocess.run(
-            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", KEY_ID, "-f", "demokey"],
-            cwd=work, stdin=subprocess.DEVNULL, check=True,
-        )
-        pub = (work / "demokey.pub").read_text(encoding="ascii").split()
-        _write(work / "ledger" / "adopters", f"{KEY_ID} {pub[0]} {pub[1]}\n")
+        adopters_lines = []
+        for ns, kid in NS_KEYS.items():
+            subprocess.run(
+                ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", kid, "-f", f"key_{kid}"],
+                cwd=work, stdin=subprocess.DEVNULL, check=True,
+            )
+            pub = (work / f"key_{kid}.pub").read_text(encoding="ascii").split()
+            adopters_lines.append(f'{kid} namespaces="{ns}" {pub[0]} {pub[1]}')
+        _write(work / "ledger" / "adopters", "\n".join(adopters_lines) + "\n")
 
         print("== Reality v2: unified 5-domain CLI demo (zero trusted bridge key)\n")
 
@@ -118,7 +133,7 @@ def main() -> int:
         h_ve = write_kin("earth-vec.tsv", {"Sun": tycho_sun, "Earth": sun_v, "Mars": tycho_mars})
         h_vs = write_kin("sun-vec.tsv", {"Sun": sun_v, "Earth": earth_v, "Mars": mars_v})
         h_vd = write_kin("drift-vec.tsv", {"Sun": drift_sun, "Earth": drift_earth, "Mars": drift_mars})
-        shutil.copyfile(REALITY_REPO / "tables/jupiter-seen-from-earth.tsv", work / "jupiter.tsv")
+        shutil.copyfile(TABLES / "jupiter-seen-from-earth.tsv", work / "jupiter.tsv")
         h_je = _sha(work / "jupiter.tsv")
 
         _write(work / "f-earth.txt", "reality 1\nfoundation earth-frame\n")
@@ -128,25 +143,27 @@ def main() -> int:
         _write(work / "f-epi.txt", f"reality 1\nfoundation epicycles\nrests-on sha256 {fe}\n")
         fp = _sha(work / "f-epi.txt")
         for f in ("f-earth.txt", "f-sun.txt", "f-drift.txt", "f-epi.txt"):
-            subprocess.run([sys.executable, str(V2), "adopt-foundation", "ledger", f, _sign(work, f, "reality-foundation-1"), KEY_ID], cwd=work, capture_output=True, check=False)
+            subprocess.run([sys.executable, str(V2), "adopt-foundation", "ledger", f, _sign(work, f, "reality-foundation-1"), KEY_FOUND], cwd=work, capture_output=True, check=False)
         for i, (th, fid) in enumerate([(h_ve, fe), (h_vs, fs), (h_vd, fd), (h_je, fp)]):
             tf = f"t-{i}.txt"
             _write(work / tf, f"reality 1\ntag\ntable sha256 {th}\nrests-on sha256 {fid}\n")
-            subprocess.run([sys.executable, str(V2), "tag", "ledger", tf, _sign(work, tf, "reality-foundation-1"), KEY_ID], cwd=work, capture_output=True, check=False)
+            subprocess.run([sys.executable, str(V2), "tag", "ledger", tf, _sign(work, tf, "reality-foundation-1"), KEY_FOUND], cwd=work, capture_output=True, check=False)
         _write(work / "q-jup.txt", f"reality 1\nquestion share-at-least\ntable sha256 {h_je}\npredicate column-equals motion retrograde\nat-least 1 of 5\n")
         subprocess.run([sys.executable, str(V2), "propose", "ledger", "q-jup.txt", "jupiter.tsv"], cwd=work, capture_output=True, check=False)
-        subprocess.run([sys.executable, str(V2), "adopt", "ledger", "q-jup.txt", _sign(work, "q-jup.txt", "reality-adopt-1"), KEY_ID, "jupiter.tsv"], cwd=work, capture_output=True, check=False)
+        subprocess.run([sys.executable, str(V2), "adopt", "ledger", "q-jup.txt", _sign(work, "q-jup.txt", "reality-adopt-1"), KEY_ADOPT, "jupiter.tsv"], cwd=work, capture_output=True, check=False)
 
         # Attack: flipped direction Sun <- Earth refused
         _write(work / "p-flip.txt", f"reality 2\ntransform-proof\nsource-foundation sha256 {fs}\ntarget-foundation sha256 {fe}\nsource-table sha256 {h_vs}\ntarget-table sha256 {h_ve}\nepsilon 1e-9\nshift origin-shift Earth inverse origin-shift Sun\nprobe has-retrograde Mars\n")
         run_expect(3, "rule=F11 condition=claim-not-true-in-source", "Anti-flip guard blocks knocking down Sun with Mars retrograde",
-                   "undermine-transform", "ledger", "p-flip.txt", _sign(work, "p-flip.txt", "reality-transform-1"), KEY_ID, "sun-vec.tsv", "earth-vec.tsv")
+                   "undermine-transform", "ledger", "p-flip.txt", _sign(work, "p-flip.txt", "reality-transform-1"), KEY_TRANSFORM, "sun-vec.tsv", "earth-vec.tsv")
 
-        # Earned undermine on Earth -> Jupiter cascades HOLDS-UNDERMINED (exit 12)
+        # Symmetric shift reports FRAME-ARTIFACT for the probe, refuses knocking down whole foundation
         _write(work / "p-earth.txt", f"reality 2\ntransform-proof\nsource-foundation sha256 {fe}\ntarget-foundation sha256 {fs}\nsource-table sha256 {h_ve}\ntarget-table sha256 {h_vs}\nepsilon 1e-9\nshift origin-shift Sun inverse origin-shift Earth\nprobe has-retrograde Mars\n")
-        run_expect(11, f"outcome=UNDERMINED foundation={fe}", "Byte-verified transform proof knocks down earth-frame",
-                   "undermine-transform", "ledger", "p-earth.txt", _sign(work, "p-earth.txt", "reality-transform-1"), KEY_ID, "earth-vec.tsv", "sun-vec.tsv")
-        run_expect(12, "outcome=HOLDS-UNDERMINED ", "Jupiter cascades to HOLDS-UNDERMINED (167/730 kept, live blob replay)",
+        run_expect(14, f"outcome=FRAME-ARTIFACT foundation={fe}", "verify-proof reports has-retrograde Mars as FRAME-ARTIFACT",
+                   "verify-proof", "p-earth.txt", "earth-vec.tsv", "sun-vec.tsv")
+        run_expect(3, "rule=F11 condition=symmetric-morphism", "undermine-transform refuses undermining earth-frame via symmetric origin-shift",
+                   "undermine-transform", "ledger", "p-earth.txt", _sign(work, "p-earth.txt", "reality-transform-1"), KEY_TRANSFORM, "earth-vec.tsv", "sun-vec.tsv")
+        run_expect(0, "outcome=HOLDS ", "Jupiter remains clean HOLDS (167/730, earth-frame intact)",
                    "check", "ledger", "q-jup.txt", "jupiter.tsv")
 
         # Multi-hop 3-cycle adoption -> check-probe INVARIANT-UNDER (frames=3)
@@ -156,7 +173,7 @@ def main() -> int:
             ("s-ed.txt", f"reality 2\nshift-edge\nsource-foundation sha256 {fe}\ntarget-foundation sha256 {fd}\nsource-table sha256 {h_ve}\ntarget-table sha256 {h_vd}\nepsilon 1e-9\nshift composite-origin-galilean Sun 0.01 -0.005 0.0 inverse -0.01 0.005 0.0 Earth\n", "earth-vec.tsv", "drift-vec.tsv"),
         ):
             _write(work / fname, txt)
-            subprocess.run([sys.executable, str(V2), "adopt-shift", "ledger", fname, _sign(work, fname, "reality-shift-1"), KEY_ID, t1, t2], cwd=work, capture_output=True, check=False)
+            subprocess.run([sys.executable, str(V2), "adopt-shift", "ledger", fname, _sign(work, fname, "reality-shift-1"), KEY_SHIFT, t1, t2], cwd=work, capture_output=True, check=False)
         _write(work / "pq-dist.txt", f"reality 2\nprobe-query\nfoundation sha256 {fe}\nprobe pairwise-distance Earth Mars\n")
         run_expect(16, "outcome=INVARIANT-UNDER ", "3-cycle verified: PairwiseDistance earns INVARIANT-UNDER (frames=3)",
                    "check-probe", "ledger", "pq-dist.txt")
@@ -170,7 +187,7 @@ def main() -> int:
         _write(work / "gsm-s.tsv", "entity\tscore\n" + "\n".join(f"{k}\t{v:.6g}" for k, v in s_st.items()) + "\n")
         _write(work / "gsm-n.tsv", "entity\tscore\n" + "\n".join(f"{k}\t{v:.6g}" for k, v in s_no.items()) + "\n")
         hgs, hgn = _sha(work / "gsm-s.tsv"), _sha(work / "gsm-n.tsv")
-        shutil.copyfile(REALITY_REPO / "tables/llm-gsm8k-100-open.tsv", work / "gsm-open.tsv")
+        shutil.copyfile(TABLES / "llm-gsm8k-100-open.tsv", work / "gsm-open.tsv")
         hgo = _sha(work / "gsm-open.tsv")
 
         _write(work / "f-gs.txt", "reality 1\nfoundation static-gsm8k\n")
@@ -179,22 +196,24 @@ def main() -> int:
         _write(work / "f-go.txt", f"reality 1\nfoundation open-weights-ready\nrests-on sha256 {fgs}\n")
         fgo = _sha(work / "f-go.txt")
         for f in ("f-gs.txt", "f-gn.txt", "f-go.txt"):
-            subprocess.run([sys.executable, str(V2), "adopt-foundation", "ledger", f, _sign(work, f, "reality-foundation-1"), KEY_ID], cwd=work, capture_output=True, check=False)
+            subprocess.run([sys.executable, str(V2), "adopt-foundation", "ledger", f, _sign(work, f, "reality-foundation-1"), KEY_FOUND], cwd=work, capture_output=True, check=False)
         for i, (th, fid) in enumerate([(hgs, fgs), (hgn, fgn), (hgo, fgo)]):
             tf = f"tg-{i}.txt"
             _write(work / tf, f"reality 1\ntag\ntable sha256 {th}\nrests-on sha256 {fid}\n")
-            subprocess.run([sys.executable, str(V2), "tag", "ledger", tf, _sign(work, tf, "reality-foundation-1"), KEY_ID], cwd=work, capture_output=True, check=False)
+            subprocess.run([sys.executable, str(V2), "tag", "ledger", tf, _sign(work, tf, "reality-foundation-1"), KEY_FOUND], cwd=work, capture_output=True, check=False)
         _write(work / "q-go.txt", f"reality 1\nquestion share-at-least\ntable sha256 {hgo}\npredicate column-equals meets_80pct yes\nat-least 1 of 3\n")
         subprocess.run([sys.executable, str(V2), "propose", "ledger", "q-go.txt", "gsm-open.tsv"], cwd=work, capture_output=True, check=False)
-        subprocess.run([sys.executable, str(V2), "adopt", "ledger", "q-go.txt", _sign(work, "q-go.txt", "reality-adopt-1"), KEY_ID, "gsm-open.tsv"], cwd=work, capture_output=True, check=False)
+        subprocess.run([sys.executable, str(V2), "adopt", "ledger", "q-go.txt", _sign(work, "q-go.txt", "reality-adopt-1"), KEY_ADOPT, "gsm-open.tsv"], cwd=work, capture_output=True, check=False)
 
         _write(work / "p-ginv.txt", f"reality 2\ntransform-proof\nsource-foundation sha256 {fgs}\ntarget-foundation sha256 {fgn}\nsource-table sha256 {hgs}\ntarget-table sha256 {hgn}\nepsilon 0.5\nshift equivalence-span discards-source perturbation_robustness discards-target shortcut\nprobe model-beats o1-preview GPT-4o-mini\n")
         run_expect(3, "rule=F11 condition=probe-is-invariant", "Invariant lead (o1-preview > GPT-4o-mini) refused as undermine",
                    "verify-proof", "p-ginv.txt", "gsm-s.tsv", "gsm-n.tsv")
         _write(work / "p-gart.txt", f"reality 2\ntransform-proof\nsource-foundation sha256 {fgs}\ntarget-foundation sha256 {fgn}\nsource-table sha256 {hgs}\ntarget-table sha256 {hgn}\nepsilon 0.5\nshift equivalence-span discards-source perturbation_robustness discards-target shortcut\nprobe model-clears-bar Gemma2-9b 80\n")
-        run_expect(11, f"outcome=UNDERMINED foundation={fgs}", "Gemma2-9b >= 80% breaks across NoOp -> static-gsm8k undermined",
-                   "undermine-transform", "ledger", "p-gart.txt", _sign(work, "p-gart.txt", "reality-transform-1"), KEY_ID, "gsm-s.tsv", "gsm-n.tsv")
-        run_expect(12, "matching-1=8 rows-1=21", "Open-weights math readiness cascades to HOLDS-UNDERMINED (8/21 kept)",
+        run_expect(14, f"outcome=FRAME-ARTIFACT foundation={fgs}", "Gemma2-9b >= 80% breaks across NoOp -> FRAME-ARTIFACT",
+                   "verify-proof", "p-gart.txt", "gsm-s.tsv", "gsm-n.tsv")
+        run_expect(3, "rule=F11 condition=symmetric-morphism", "undermine-transform refuses undermining static-gsm8k via symmetric equivalence-span",
+                   "undermine-transform", "ledger", "p-gart.txt", _sign(work, "p-gart.txt", "reality-transform-1"), KEY_TRANSFORM, "gsm-s.tsv", "gsm-n.tsv")
+        run_expect(0, "matching-1=8 rows-1=21", "Open-weights math readiness stays HOLDS (8/21, foundation intact)",
                    "check", "ledger", "q-go.txt", "gsm-open.tsv")
 
         # ------------------------------------------------------------------
@@ -218,6 +237,28 @@ def main() -> int:
         _write(work / "ag-slot.txt", f"reality 2\ntransform-proof\nsource-foundation sha256 {f1}\ntarget-foundation sha256 {f2}\nsource-table sha256 {_sha(work / 'p0.tsv')}\ntarget-table sha256 {_sha(work / 'p1.tsv')}\nepsilon 1e-9\nshift bit-gauge 1 1 1 0 0 1 inverse bit-gauge 0 1 1 1 1 1\nprobe dedicated-slot-tracks 1\n")
         run_expect(14, "outcome=FRAME-ARTIFACT ", "Coordinate probe dedicated-slot-tracks breaks under gauge shift",
                    "verify-proof", "ag-slot.txt", "p0.tsv", "p1.tsv")
+
+        emb_rows = tuple((t, ev, r0, r1, a, w) for t, ev, _eh, r0, r1, a, w in sm_tr)
+        _write(work / "emb.tsv", "t\tenv_vis\tr0\tr1\taction\treward\n" + "\n".join("\t".join(map(str, r)) for r in emb_rows) + "\n")
+        _write(work / "mic.tsv", "t\tenv_vis\tenv_hid\tr0\tr1\taction\treward\n" + "\n".join("\t".join(map(str, r)) for r in sm_tr) + "\n")
+        hemb, hmic = _sha(work / "emb.tsv"), _sha(work / "mic.tsv")
+        _write(work / "f-emb.txt", "reality 1\nfoundation embedded-view\n")
+        _write(work / "f-mic.txt", "reality 1\nfoundation microstate-view\n")
+        femb, fmic = _sha(work / "f-emb.txt"), _sha(work / "f-mic.txt")
+        for f in ("f-emb.txt", "f-mic.txt"):
+            subprocess.run([sys.executable, str(V2), "adopt-foundation", "ledger", f, _sign(work, f, "reality-foundation-1"), KEY_FOUND], cwd=work, capture_output=True, check=False)
+        for i, (th, fid) in enumerate([(hemb, femb), (hmic, fmic)]):
+            tf = f"te-{i}.txt"
+            _write(work / tf, f"reality 1\ntag\ntable sha256 {th}\nrests-on sha256 {fid}\n")
+            subprocess.run([sys.executable, str(V2), "tag", "ledger", tf, _sign(work, tf, "reality-foundation-1"), KEY_FOUND], cwd=work, capture_output=True, check=False)
+        _write(work / "q-emb.txt", f"reality 1\nquestion share-at-least\ntable sha256 {hemb}\npredicate column-equals reward 1\nat-least 1 of 1\n")
+        subprocess.run([sys.executable, str(V2), "propose", "ledger", "q-emb.txt", "emb.tsv"], cwd=work, capture_output=True, check=False)
+        subprocess.run([sys.executable, str(V2), "adopt", "ledger", "q-emb.txt", _sign(work, "q-emb.txt", "reality-adopt-1"), KEY_ADOPT, "emb.tsv"], cwd=work, capture_output=True, check=False)
+        _write(work / "p-emb.txt", f"reality 2\ntransform-proof\nsource-foundation sha256 {femb}\ntarget-foundation sha256 {fmic}\nsource-table sha256 {hemb}\ntarget-table sha256 {hmic}\nepsilon 1e-9\nshift embedded-projection discards env_hidden\nprobe has-open-future\n")
+        run_expect(11, f"outcome=UNDERMINED foundation={femb}", "Asymmetric embedded-projection undermines embedded-view",
+                   "undermine-transform", "ledger", "p-emb.txt", _sign(work, "p-emb.txt", "reality-transform-1"), KEY_TRANSFORM, "emb.tsv", "mic.tsv")
+        run_expect(12, f"undermined-foundation={femb} undermines=1", "Downstream embedded measure cascades to HOLDS-UNDERMINED (live blob replay)",
+                   "check", "ledger", "q-emb.txt", "emb.tsv")
 
         # ------------------------------------------------------------------
         # 4. GENERAL EXPRESSION AST: Continuous NN orthogonal rotation

@@ -296,7 +296,13 @@ def _eval_expr_probe(probe: ExprProbe, reading: ExprReading) -> object:
     if probe.reducer == "series":
         return vals
     if probe.reducer == "mean":
-        return sum(vals) / len(vals)
+        try:
+            out = math.fsum(vals) / len(vals)
+        except OverflowError:
+            raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "mean overflowed to non-finite value")
+        if not math.isfinite(out):
+            raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "mean overflowed to non-finite value")
+        return out
     if probe.reducer == "max":
         return max(vals)
     if probe.reducer == "min":
@@ -324,7 +330,7 @@ def _expr_probe_eq(v1: object, v2: object, eps: float) -> bool:
     if _is_num(v1) and _is_num(v2):
         return abs(float(v1) - float(v2)) <= eps
     if isinstance(v1, tuple) and isinstance(v2, tuple) and len(v1) == len(v2):
-        return all(abs(float(x) - float(y)) <= eps for x, y in zip(v1, v2))
+        return all(_is_num(x) and _is_num(y) and abs(float(x) - float(y)) <= eps for x, y in zip(v1, v2))
     return False
 
 

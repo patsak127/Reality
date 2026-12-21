@@ -1,86 +1,127 @@
 Reality v2: Frame-Transform-Invariant Checker and Custody Ledger
 
-Reality v2 extends the v1 checker (reality.py, rules F1 to F10) with two closed
-verification layers: Rule F11 (byte-verified transform proofs) and Rule F12 (multi-hop
-shift graphs and multi-model projection comparisons). All v1 commands, wire formats,
-custody signatures, ledger records, and exit codes remain unchanged and pass the full
-63-test v1 suite unmodified.
+Reality v2 (`v2/reality_v2.py`, 1,745 lines) is a standalone closed-vocabulary
+checker (v1 files archived under tag `v1-archive`; the 8 data tables v2
+uses live under `v2/tables/`). It keeps the v1 rule numbers F1 to F10 for
+measures, foundations, tags, and witness undermines, and enforces Rules F11
+(byte-verified transform proofs) and F12 (multi-hop shift graphs and multi-model
+projection comparisons).
 
-This document specifies the exact floor, morphisms, wire formats, exit codes, refusal
-rules, and limits of Reality v2.
+This document specifies the exact floor, morphisms, wire formats, exit codes,
+closed conditions, refusal rules, and trust boundaries of Reality v2.
 
 
 1. What v2 closes (and what it still refuses to claim)
 
-In v1, knocking down a foundation with `undermine` requires a live-recounted
-disagreement (`share-agrees` returning DOES-NOT-HOLD), plus a signed statement from a
-listed key naming which side falls. The v1 checker cannot decide which side falls: the
-same witness lets a key holder knock down the Sun frame instead of the Earth frame.
+- Every datum belongs to a typed Frame with explicit resolution tolerance
+  `epsilon` (and significance level `alpha` for sample distributions).
+- No passenger data: numeric TSV tables accept only declared numeric columns
+  or strict integers. Undeclared fields, prose tags, booleans disguised as
+  numbers, non-ASCII bytes, and non-finite floats are refused at entry.
+- Separating frame artifacts from foundation undermines:
+  A `FRAME_ARTIFACT` across a symmetric invertible shift (`physics_shift`,
+  `agent_gauge`, `expr_shift`, `dist_shift`) or symmetric span (`eval_span`,
+  `dist_span`) proves that the *probe* is frame-dependent, NOT that the entire
+  `source-foundation` is false. Earlier drafts of this spec claimed that a
+  `True -> False` boolean check alone prevented picking the loser; that
+  contradiction is removed because complementary probes (e.g. `body-at-rest
+  Earth` vs `body-at-rest Sun`, `model-beats A B` vs `model-beats B A`) knock
+  down either foundation, and non-boolean probes bypassed the boolean check.
+  Accordingly:
+  - `verify-proof` reports `FRAME-ARTIFACT` (exit 14) for probe
+    frame-dependence without altering custody state.
+  - `undermine-transform` permits knocking down `source-foundation` ONLY for a
+    genuinely asymmetric byte-verified lossy projection (`embedded-projection`:
+    `microstate -> embedded`, where `target` projects row-for-row onto `source`
+    while discarding `env_hid`) AND a boolean probe evaluating `True` in source
+    and `False` in target. Symmetric morphisms are refused (`symmetric-morphism`);
+    non-boolean probes are refused (`non-boolean-probe`).
+- Fail-closed blob replay:
+  Every `undermine` (v1 witness), `transform-undermine`, and `shift-adoption`
+  entry pins its backing bytes under `ledger/blobs/<sha256>` and is replayed on
+  every graph read (`check`, `impact`, `adopt-shift`, `check-probe`,
+  `adopt-foundation`, `tag`, `undermine`, `undermine-transform`). Missing or
+  SHA-256-mismatched blobs fail closed with `LEDGER-UNREADABLE condition=blob-unreadable`
+  (exit 6); failed replay of any active signed entry fails closed with
+  `LEDGER-UNREADABLE condition=replay-failed` (exit 6).
+- Explicit SSH namespace pinning:
+  `ledger/adopters` must explicitly pin every active key line with a single
+  `namespaces="..."` option containing only non-empty unique entries from the
+  five declared namespaces. Bare unpinned keys, wildcards (`*`), unknown
+  namespaces, and duplicate `namespaces=` options fail closed with
+  `LEDGER-UNREADABLE condition=adopters-unpinned` (exit 6).
+- Earned verdicts only: verdicts are engine-computed and deeply immutable.
 
-Reality v2 closes that manual-signer seam wherever a verified mathematical morphism
-connects the two frames:
+What v2 still does not claim (explicit trust boundaries):
 
-- A frame is never an unstated vantage point. Every datum belongs to a typed Frame
-  with explicit units and resolution tolerance epsilon (and significance level alpha
-  for sample distributions).
-- No passenger data. Numeric tables accept only declared numeric channels or strict
-  integers. Undeclared fields, prose tags, booleans disguised as numbers, and
-  non-finite floats are refused at entry.
-- No trusted bridge key. `undermine-transform` replays the transform and probe directly
-  from the presented SHA-256-pinned bytes and pins those bytes under `ledger/blobs/` so
-  every subsequent `check` and `impact` replays the proof from scratch. Even a stolen
-  adopter SSH key combined with direct ledger log injection cannot forge an undermine
-  of an invariant or flip the direction of a boolean claim.
-- Earned verdicts only. Verdicts are computed by the engine from raw bytes and are
-  deeply immutable. No user or AI system can write an `INVARIANT-UNDER` tag.
-
-What v2 still does not claim:
-
-- The floor is still the bytes presented. Hashing a file proves which bytes were
-  checked, not how the sensor or benchmark produced them.
-- Invariance is always scoped to the transforms actually supplied (`INVARIANT-UNDER`
-  N frames and M transforms), never absolute truth.
-- Concepts that have not been formalized into a closed frame, morphism, and probe
-  cannot enter the checker.
+- The floor is the bytes presented. Hashing a file proves which bytes were
+  checked, not how the sensor, benchmark, or simulator produced them.
+- Invariance is always scoped to the transforms actually supplied
+  (`INVARIANT-UNDER` N frames and M transforms), never absolute truth.
+- Unverified equivalence claims in `eval_span` and `dist_span`: CLI
+  `equivalence-span` and `dist-span` verify only SHA-256 byte identity, exact
+  entity bijection, finite numeric parsing, and non-empty printable-ASCII
+  `discards-source` / `discards-target` tokens. Those discard tokens are
+  signer-supplied metadata, not parsed or proven, and the CLI carries no
+  byte-level proof that the two tables measured equivalent tasks. Even in
+  Python `domain_ai_eval.py`, `NoOpPerturbation` / `verify_task_equivalence`
+  checks synthetic `ArithTask` instances, not the provenance of TSV scores.
+- Unit headers on CLI TSVs: the CLI TSV wire formats do not carry unit headers;
+  `reality_v2.py` populates placeholder unit strings (`("unit", "unit/t")`,
+  `("t", "x")`, `"score"`, `("u",)`, `"u"`). Cross-table unit compatibility in
+  CLI proofs rests on the caller/signer rather than TSV bytes.
+- `embedded-projection` discard label: the `discards <TOKEN>` label is
+  signer-supplied metadata; `EmbeddedProjectionOp` itself always projects
+  `(t, env_vis, env_hid, r0, r1, action, reward) -> (t, env_vis, r0, r1, action, reward)`.
+- Statistical approximation: `prob_domain._welch_p_value` computes a two-sided
+  normal approximation with a small-df factor `sqrt(df / (df + 2))`, not an
+  exact Student-t CDF. `_two_sided_z_crit` requires `alpha` in `[1e-15, 0.5)`
+  to avoid IEEE-754 float64 precision collapse against `1.0`.
+- Unchained plain-file ledger: `ledger/log` has no hash chain. Deleting or
+  reordering lines (including deleting an `undermine`, `transform-undermine`,
+  or `shift-adoption` line) is NOT detected.
+- Multi-namespace keys: `adopters` forbids unpinned keys, wildcards, and
+  unknown namespaces, but permits an operator to explicitly list multiple
+  declared namespaces on one key (`namespaces="a,b"`). Physical key separation
+  across roles remains an operator responsibility.
+- Legacy v1 ASCII decoding: `form()` and `_lines()` retain
+  `decode("ascii", "replace")` from v1; TSV parsers (`_tsv_rows`,
+  `_parse_expr_tsv`) and `_adopters` use strict `decode("ascii")`.
 
 
 2. The three morphisms (kernel.py)
 
-Leaving coordinate physics exposed that one morphism is not enough. All five tested
-domains reduce to three verified morphisms inside one shared GraphKernel (kernel.py):
+All five tested domains share one GraphKernel (`v2/kernel.py`, 433 lines):
 
 1. InvertibleShift (A <-> B)
-   A deterministic bidirectional map with explicit forward and inverse ops. Before
-   registration, the engine checks:
-   - algebraic validity (e.g., det(M) mod 2 == 1 for F_2 bit-gauge shifts; no
-     dimension-dropping expression maps; |beta_x| < 1 for Lorentz boosts),
-   - bidirectional round-trip identity against strict min(epsilon_A, epsilon_B):
-     T^-1(T(x)) == x and T(T^-1(y)) == y,
+   Bidirectional map with explicit forward and inverse ops. Before registration
+   the kernel checks:
+   - algebraic validity (e.g. `det(M) mod 2 == 1` for F_2 bit-gauge shifts; no
+     dimension-dropping expression maps; `|beta_x| < 1` for Lorentz boosts),
+   - bidirectional round-trip identity against `min(epsilon_A, epsilon_B)`
+     using `not (err <= eps)` so NaN cannot fail open,
    - agreement with any existing target reading within target epsilon,
-   - global connected-component BFS path consistency across all cycles of length N >= 3.
+   - global connected-component BFS path consistency across all cycles N >= 3.
 
 2. LossyProjection (M -> O)
-   A deterministic map from a richer frame to a coarser observed frame. Must explicitly
-   declare what it discards (`discards` non-empty) and cannot register as invertible.
-   When comparing candidate models at an observed frame:
+   Deterministic map from a richer frame to a coarser observed frame. Must
+   declare non-empty `discards` and cannot register as invertible. In
+   `compare_models_at`:
    - 0 models within tolerance -> PROJECTION-FAILED
    - 1 model within tolerance  -> UNCONTESTED
-   - 2 or more models tie      -> UNDERDETERMINED (refuses Occam's razor smuggling;
-                                  certainty requires a richer frame or larger sample n)
+   - 2 or more models tie      -> UNDERDETERMINED
 
 3. EquivalenceSpan (A <- S -> B)
-   Required in empirical domains (such as AI benchmark perturbations or test-suite
-   audits) where neither reading can be computed mathematically from the other, because
-   both are independent lossy measurements of the same entities across an equivalence
-   relation. Requires exact entity bijection, matching metric units, explicit `discards`
-   on both lenses, and (where formalized) an executable answer-invariance witness.
+   Links two independently measured readings over an exact entity bijection with
+   matching frame units and non-empty `discards` on both lenses (see trust
+   boundary above regarding CLI metadata and task provenance).
 
 
 3. Closed ASCII wire formats (reality 2)
 
-Every `reality 2` document is pure ASCII, LF-terminated (`\n` only), with fixed line
-count and exact tokens (`TOKEN = [!-~]+`, no spaces inside tokens). Prose is never
-parsed and input text is never echoed in output.
+Every `reality 2` document is ASCII, LF-terminated (`\n` only), with fixed
+line count and exact tokens (`TOKEN = [!-~]+`, no spaces inside tokens). Prose
+is never parsed and input text is never echoed in output.
 
 3.1 Transform Proof (Rule F11, exactly 9 lines)
 
@@ -95,15 +136,25 @@ parsed and input text is never echoed in output.
     probe <probe-spec>
 
 Constraints:
-- source-foundation != target-foundation (else F11 same-foundation, line 4).
-- source-table != target-table (else F11 same-table, line 6).
-- In `undermine-transform`, source-table must be tagged on source-foundation and not
-  transitively under target-foundation; target-table must be tagged on
-  target-foundation and not transitively under source-foundation.
-- Anti-flip rule: for boolean claim probes, source-foundation falls only if the probe
-  evaluates to True in source and False in target. Flipping source and target to attack
-  the frame where the claim was False is refused (`claim-not-true-in-source`).
-- Invariant probes are refused (`probe-is-invariant`).
+- `source-foundation != target-foundation` (else F11 `same-foundation`, line 4).
+- `source-table != target-table` (else F11 `same-table`, line 6).
+- In `undermine-transform`, `source-table` must be tagged on
+  `source-foundation` and not transitively under `target-foundation`;
+  `target-table` must be tagged on `target-foundation` and not transitively
+  under `source-foundation`.
+- Invariant probes are refused (`probe-is-invariant`). Uncontested probes are
+  refused (`probe-uncontested`).
+- Boolean orientation rule: for boolean probes, `value_in_frame` must be `True`
+  (`claim-not-true-in-source`) and `value_after_transform` must be `False`
+  (`direction-not-broken`).
+- `verify-proof` accepts non-boolean probes as `FRAME-ARTIFACT` (exit 14) in
+  either direction because it reports probe frame-dependence only and never
+  undermines a foundation.
+- `undermine-transform` (and replay of `transform-undermine` ledger entries)
+  requires:
+  1. a boolean probe (`non-boolean-probe` otherwise), and
+  2. an asymmetric lossy projection (`agent_projection`; `symmetric-morphism`
+     otherwise).
 
 3.2 Shift Edge (Rule F12, exactly 8 lines)
 
@@ -116,9 +167,11 @@ Constraints:
     epsilon <positive-finite-float>
     shift <invertible-shift-spec>
 
-Adopted under SSH namespace `reality-shift-1` after rebuilding the entire existing
-ledger shift graph from `ledger/log` and `ledger/blobs/` and verifying round-trip,
-reading consistency, and N-cycle holonomy against all existing edges.
+Adopted under SSH namespace `reality-shift-1` after replaying the ledger
+sequentially against the prefix graph up to each log entry, verifying
+round-trip, frame metadata equality (`_seed_pair`), reading consistency, and
+N-cycle holonomy. Later `tag` entries do not retroactively drop earlier valid
+shift edges.
 
 3.3 Probe Query (Rule F12, exactly 4 lines)
 
@@ -127,8 +180,7 @@ reading consistency, and N-cycle holonomy against all existing edges.
     foundation sha256 <64-hex>
     probe <probe-spec>
 
-Permissionless (no SSH key required). Rebuilds the verified shift graph live from
-`ledger/log` and `ledger/blobs/` (isolating any corrupted blob) and evaluates `probe`
+Permissionless. Replays the verified ledger fail-closed and evaluates `probe`
 across every frame reachable from `foundation`.
 
 3.4 Model Comparison (Rule F12, 6 to 32 lines)
@@ -142,7 +194,7 @@ across every frame reachable from `foundation`.
     [candidate-table sha256 <64-hex> ...]
 
 Permissionless. Duplicate candidate hashes or observed == candidate are refused
-(`same-table`).
+(`same-table`). Float parse errors in all F12 parsers emit `rule=F12`.
 
 
 4. Closed morphism, projection, and probe grammars
@@ -156,9 +208,9 @@ Supported `<morphism-spec>` forms:
     lorentz-boost <beta_x> inverse lorentz-boost <ibeta_x>
 - Agent internals (internal_policy TSV: `env_vis r0 r1 self_signal next_action`):
     bit-gauge <m00> <m01> <m10> <m11> <b0> <b1> inverse bit-gauge <im00> <im01> <im10> <im11> <ib0> <ib1>
-- Agent partial observation (embedded TSV -> microstate TSV):
+- Agent partial observation (embedded TSV -> microstate TSV; asymmetric, eligible for `undermine-transform`):
     embedded-projection discards <TOKEN>
-- Empirical evaluation (eval TSV: `entity score`):
+- Empirical evaluation (eval TSV: `entity score`; symmetric span, `verify-proof` only):
     equivalence-span discards-source <TOKEN> discards-target <TOKEN>
 - General closed expression AST (arbitrary unique numeric columns):
     expr-map <c1>=<expr> [<c2>=<expr> ...] inverse <c1>=<expr> [<c2>=<expr> ...]
@@ -193,9 +245,9 @@ Supported `<probe-spec>` forms:
   `dist-stat-beats <EntityA> <EntityB>`
 
 
-5. CLI commands and closed exit codes
+5. CLI commands, closed vocabulary, and exit codes
 
-All v1 commands work identically:
+Commands:
   propose <ledger> <measure> <table1> [table2]
   adopt <ledger> <measure> <sig> <adopter> <table1> [table2]
   check <ledger> <measure> <table1> [table2]
@@ -203,15 +255,13 @@ All v1 commands work identically:
   tag <ledger> <tag> <sig> <adopter>
   undermine <ledger> <undermine> <sig> <adopter> <witness> <t1> <t2>
   impact <ledger> <foundation-sha256>
-
-New v2 commands:
   verify-proof <proof-file> <src-tsv> <tgt-tsv>
   undermine-transform <ledger> <proof-file> <sig> <adopter> <src-tsv> <tgt-tsv>
   adopt-shift <ledger> <shift-file> <sig> <adopter> <src-tsv> <tgt-tsv>
   check-probe <ledger> <probe-file>
   compare-models <spec-file> <obs-tsv> <cand1-tsv> [cand2-tsv ...]
 
-Closed exit codes:
+Closed exit codes (`CODES` / `KINDS = tuple(CODES) + ("DEPENDS",)`):
    0  HOLDS
    1  DOES-NOT-HOLD
    2  NOT-CHECKED
@@ -232,23 +282,41 @@ Closed exit codes:
   17  UNDERDETERMINED
   18  PROJECTION-FAILED
 
+Conditions added in hardening:
+- `symmetric-morphism` (F11): `undermine-transform` refused on symmetric
+  invertible shifts (`physics_shift`, `agent_gauge`, `expr_shift`, `dist_shift`)
+  or symmetric spans (`eval_span`, `dist_span`).
+- `non-boolean-probe` (F11): `undermine-transform` refused when the probe does
+  not evaluate to boolean values.
+- `blob-unreadable` (LEDGER-UNREADABLE): a blob referenced by an active signed
+  `undermine`, `transform-undermine`, or `shift-adoption` entry is missing,
+  unreadable, or fails SHA-256 verification.
+- `replay-failed` (LEDGER-UNREADABLE): an active signed ledger entry fails
+  parsing, structural/side checks, witness `DOES-NOT-HOLD` replay, transform
+  proof replay, or shift-edge graph/metadata replay.
+- `adopters-unpinned` (LEDGER-UNREADABLE): `ledger/adopters` contains an
+  active key line without a single valid `namespaces="..."` restriction over
+  the five declared namespaces.
+
 Dedicated OpenSSH signing namespaces:
-- reality-adopt-1       (v1 measure adoption)
-- reality-foundation-1  (v1 foundation adoption and table tags)
-- reality-undermine-1   (v1 witness undermine)
-- reality-transform-1   (v2 byte-verified transform undermine)
-- reality-shift-1       (v2 multi-hop shift-edge adoption)
+- `reality-adopt-1`       (measure adoption)
+- `reality-foundation-1`  (foundation adoption and table tags)
+- `reality-undermine-1`   (witness undermine; witness blobs stored and replayed)
+- `reality-transform-1`   (asymmetric byte-verified transform undermine)
+- `reality-shift-1`       (multi-hop shift-edge adoption)
 
 
-6. Known limits and next engineering steps
+6. Trusted surface and line counts
 
-- `reality_v2.py` replays blobs on every `check`, `impact`, `adopt-shift`, and
-  `check-probe`. For very large ledgers this is O(edges * rows) per invocation;
-  content-addressed memoization is left for a later step so replay stays stateless
-  and directly auditable.
-- `frames.py` still keeps dedicated kinematic/spacetime op implementations alongside
-  the general `expr_domain.py` AST. Collapsing kinematic ops onto the expression AST
-  would shrink the physics module further once time-indexed series expressions are added.
-- `dist-noise` uses two-sided normal/Welch bounds at default alpha=0.05 in the CLI;
-  non-parametric exact permutation tests and custom CLI alpha lines are natural next
-  extensions.
+- `v2/reality_v2.py`: 1,745 lines
+- `v2/kernel.py`: 433 lines
+- `v2/frames.py`: 541 lines
+- `v2/domain_agent_observer.py`: 474 lines
+- `v2/domain_ai_eval.py`: 420 lines
+- `v2/expr_domain.py`: 469 lines
+- `v2/prob_domain.py`: 600 lines
+- Runtime dependencies: Python 3.10+ standard library + OpenSSH `ssh-keygen`.
+- `v2/reality_v2.py` replays blobs on every read; memoization is deferred so
+  replay stays stateless and directly auditable.
+- `v2/frames.py` keeps dedicated kinematic/spacetime op implementations
+  alongside `v2/expr_domain.py`.

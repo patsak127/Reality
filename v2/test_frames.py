@@ -397,6 +397,34 @@ class AdversarialFramesTest(unittest.TestCase):
             ))
         self.assertEqual(ctx.exception.code, "REFUSED_BAD_SCHEMA")
 
+    def test_28_hardening_wrap_deg_and_large_float_norms(self) -> None:
+        from frames import _wrap_deg, _apply_proj_op, _eval_probe
+        self.assertEqual(_wrap_deg(180.0), 180.0)
+        self.assertEqual(_wrap_deg(-180.0), -180.0)
+        self.assertTrue(math.isfinite(_wrap_deg(1e20)))
+        with self.assertRaises(Refusal) as ctx:
+            _wrap_deg(math.inf)
+        self.assertEqual(ctx.exception.code, "REFUSED_DEGENERATE_GEOMETRY")
+
+        f3 = Frame("BigTri", "kinematic", ("A", "V", "B"), ("u",), epsilon=1e-9)
+        r3 = Reading(f3, (0.0,), {
+            "A": ((1e200, 0.0, 0.0, 0, 0, 0),),
+            "V": ((0.0, 0.0, 0.0, 0, 0, 0),),
+            "B": ((0.0, 1e200, 0.0, 0, 0, 0),),
+        })
+        ang = _eval_probe(TriangleAngle("A", "V", "B"), r3)
+        self.assertAlmostEqual(ang[0], 90.0, places=9)
+
+        f_kin = Frame("BigKin", "kinematic", ("Sun", "Venus", "Earth"), ("u",), epsilon=1e-9)
+        r_kin = Reading(f_kin, (0.0,), {
+            "Sun": ((1e200, 0.0, 0.0, 0, 0, 0),),
+            "Venus": ((0.0, 0.0, 0.0, 0, 0, 0),),
+            "Earth": ((0.0, 1e200, 0.0, 0, 0, 0),),
+        })
+        f_sky = Frame("BigSky", "sky", ("Venus",), ("deg", "pct"), epsilon=0.5, channels=("lon_Venus", "venus_phase"))
+        sky_r = _apply_proj_op(SkyAnglesOp("Earth", ("Venus",), include_venus_phase=True), r_kin, f_sky)
+        self.assertAlmostEqual(sky_r.get("venus_phase")[0], 50.0, places=9)
+
 
 if __name__ == "__main__":
     unittest.main()
