@@ -2,6 +2,8 @@
 
 This is a deterministic, stdlib-only Python ledger and frame-invariance verifier backed by OpenSSH signatures.
 
+It works on bytes instead of plain English. Foundations can't be discarded on opinion, with symmetric conflicts between frames on real data being flagged as `FRAME-ARTIFACT`, and knocking down a foundation requires a verified conflict (a witness mismatch or an asymmetric `embedded-projection`). Reality tracks everything built on any foundation it knocks down: old measurements aren't deleted, just marked `HOLDS-UNDERMINED`. `v2/reality_v2.py` doesn't output English; every answer and failure mode comes from a fixed output vocabulary, and it's silent by default.
+
 The current implementation lives under [v2/](v2/), with the 8 data TSVs in `v2/tables/`. The previous v1 codebase is preserved in git history under tag `v1-archive`.
 
 See [v2/README.md](v2/README.md) and [v2/SPEC.md](v2/SPEC.md) for the exact wire formats, closed output vocabulary (`state()`, `KINDS`, `RULES`, `CONDITIONS`, `SLOTS`), exit codes (`0`–`18`), and hardening guarantees.
