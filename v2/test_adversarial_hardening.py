@@ -913,5 +913,147 @@ class AdversarialHardeningTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "REFUSED_DEGENERATE_GEOMETRY")
 
 
+    def _undermine_foundation(self, target: str, other: str, suffix: str) -> None:
+        _write(self.work / f"w1-{suffix}.tsv", "id\tc\n1\tx\n")
+        _write(self.work / f"w2-{suffix}.tsv", "id\tc\n2\ty\n")
+        h1 = _sha256(self.work / f"w1-{suffix}.tsv")
+        h2 = _sha256(self.work / f"w2-{suffix}.tsv")
+        self._tag(f"tw1-{suffix}.txt", h1, target)
+        self._tag(f"tw2-{suffix}.txt", h2, other)
+        w = f"reality 1\nquestion share-agrees\ntable sha256 {h1}\ntable sha256 {h2}\npredicate column-equals c x\n"
+        _write(self.work / f"w-{suffix}.txt", w)
+        self.assertEqual(self.run_v2("propose", "ledger", f"w-{suffix}.txt", f"w1-{suffix}.tsv", f"w2-{suffix}.tsv")[0], 8)
+        self.assertEqual(
+            self.run_v2(
+                "adopt", "ledger", f"w-{suffix}.txt", self.sign(f"w-{suffix}.txt", "reality-adopt-1"),
+                KEY_ADOPT, f"w1-{suffix}.tsv", f"w2-{suffix}.tsv",
+            )[0],
+            9,
+        )
+        _write(
+            self.work / f"u-{suffix}.txt",
+            f"reality 1\nundermine\nfoundation sha256 {target}\nwitness sha256 {_sha256(self.work / f'w-{suffix}.txt')}\n",
+        )
+        rc_u, out_u = self.run_v2(
+            "undermine", "ledger", f"u-{suffix}.txt",
+            self.sign(f"u-{suffix}.txt", "reality-undermine-1"), KEY_UNDERMINE,
+            f"w-{suffix}.txt", f"w1-{suffix}.tsv", f"w2-{suffix}.tsv",
+        )
+        self.assertEqual(rc_u, 11, out_u)
+
+    def test_check_probe_catches_transitive_undermining(self) -> None:
+        _write(self.work / "tb.tsv", "x\n1.0\n2.0\n")
+        _write(self.work / "tc.tsv", "x\n2.0\n3.0\n")
+        hb, hc = _sha256(self.work / "tb.tsv"), _sha256(self.work / "tc.tsv")
+        fa = self._adopt_foundation("fa.txt", "reality 1\nfoundation trans-root-a\n")
+        fb = self._adopt_foundation("fb.txt", f"reality 1\nfoundation trans-child-b\nrests-on sha256 {fa}\n")
+        fc = self._adopt_foundation("fc.txt", "reality 1\nfoundation trans-healthy-c\n")
+        fo = self._adopt_foundation("fo.txt", "reality 1\nfoundation trans-other-o\n")
+        self._tag("tgb.txt", hb, fb)
+        self._tag("tgc.txt", hc, fc)
+        _write(
+            self.work / "s-bc.txt",
+            "reality 2\nshift-edge\n"
+            f"source-foundation sha256 {fb}\n"
+            f"target-foundation sha256 {fc}\n"
+            f"source-table sha256 {hb}\n"
+            f"target-table sha256 {hc}\n"
+            "epsilon 1e-9\n"
+            "shift expr-map x=add(x,1) inverse x=add(x,-1)\n",
+        )
+        self.assertEqual(
+            self.run_v2("adopt-shift", "ledger", "s-bc.txt", self.sign("s-bc.txt", "reality-shift-1"), KEY_SHIFT, "tb.tsv", "tc.tsv")[0],
+            9,
+        )
+        _write(self.work / "pq-b.txt", f"reality 2\nprobe-query\nfoundation sha256 {fb}\nprobe expr all_le 10 x\n")
+        rc_before, out_before = self.run_v2("check-probe", "ledger", "pq-b.txt")
+        self.assertEqual(rc_before, 16, out_before)
+        self.assertIn("outcome=INVARIANT-UNDER", out_before)
+
+        self._undermine_foundation(fa, fo, "trans")
+        rc_after, out_after = self.run_v2("check-probe", "ledger", "pq-b.txt")
+        self.assertEqual(rc_after, 11, out_after)
+        self.assertIn("outcome=UNDERMINED", out_after)
+        self.assertIn(f"foundation={fb}", out_after)
+
+    def test_check_probe_does_not_route_through_undermined_foundation(self) -> None:
+        _write(self.work / "tc.tsv", "x\n1.0\n2.0\n")
+        _write(self.work / "tx.tsv", "x\n2.0\n3.0\n")
+        _write(self.work / "td.tsv", "x\n3.0\n4.0\n")
+        hc, hx, hd = _sha256(self.work / "tc.tsv"), _sha256(self.work / "tx.tsv"), _sha256(self.work / "td.tsv")
+        fr = self._adopt_foundation("fr.txt", "reality 1\nfoundation bridge-root-r\n")
+        fx = self._adopt_foundation("fx.txt", f"reality 1\nfoundation bridge-mid-x\nrests-on sha256 {fr}\n")
+        fc = self._adopt_foundation("fc.txt", "reality 1\nfoundation bridge-left-c\n")
+        fd = self._adopt_foundation("fd.txt", "reality 1\nfoundation bridge-right-d\n")
+        fo = self._adopt_foundation("fo.txt", "reality 1\nfoundation bridge-other-o\n")
+        self._tag("tgc.txt", hc, fc)
+        self._tag("tgx.txt", hx, fx)
+        self._tag("tgd.txt", hd, fd)
+        for name, sf, tf, sh, th, sfile, tfile in (
+            ("s-cx.txt", fc, fx, hc, hx, "tc.tsv", "tx.tsv"),
+            ("s-xd.txt", fx, fd, hx, hd, "tx.tsv", "td.tsv"),
+        ):
+            _write(
+                self.work / name,
+                "reality 2\nshift-edge\n"
+                f"source-foundation sha256 {sf}\n"
+                f"target-foundation sha256 {tf}\n"
+                f"source-table sha256 {sh}\n"
+                f"target-table sha256 {th}\n"
+                "epsilon 1e-9\n"
+                "shift expr-map x=add(x,1) inverse x=add(x,-1)\n",
+            )
+            self.assertEqual(
+                self.run_v2("adopt-shift", "ledger", name, self.sign(name, "reality-shift-1"), KEY_SHIFT, sfile, tfile)[0],
+                9,
+            )
+
+        _write(self.work / "pq-c.txt", f"reality 2\nprobe-query\nfoundation sha256 {fc}\nprobe expr all_le 10 x\n")
+        rc_before, out_before = self.run_v2("check-probe", "ledger", "pq-c.txt")
+        self.assertEqual(rc_before, 16, out_before)
+        self.assertIn("frames=3 transforms=2", out_before)
+
+        self._undermine_foundation(fr, fo, "bridge")
+        rc_after, out_after = self.run_v2("check-probe", "ledger", "pq-c.txt")
+        self.assertEqual(rc_after, 15, out_after)
+        self.assertIn("outcome=UNCONTESTED", out_after)
+        self.assertNotIn("INVARIANT-UNDER", out_after)
+
+        _write(self.work / "pq-x.txt", f"reality 2\nprobe-query\nfoundation sha256 {fx}\nprobe expr all_le 10 x\n")
+        rc_x, out_x = self.run_v2("check-probe", "ledger", "pq-x.txt")
+        self.assertEqual(rc_x, 11, out_x)
+        self.assertIn("outcome=UNDERMINED", out_x)
+
+    def test_corrupted_blob_on_undermined_shift_still_fails_closed(self) -> None:
+        _write(self.work / "tc.tsv", "x\n1.0\n2.0\n")
+        _write(self.work / "tx.tsv", "x\n2.0\n3.0\n")
+        hc, hx = _sha256(self.work / "tc.tsv"), _sha256(self.work / "tx.tsv")
+        fx = self._adopt_foundation("fx.txt", "reality 1\nfoundation blob-dead-x\n")
+        fc = self._adopt_foundation("fc.txt", "reality 1\nfoundation blob-live-c\n")
+        fo = self._adopt_foundation("fo.txt", "reality 1\nfoundation blob-other-o\n")
+        self._tag("tgc.txt", hc, fc)
+        self._tag("tgx.txt", hx, fx)
+        _write(
+            self.work / "s-cx.txt",
+            "reality 2\nshift-edge\n"
+            f"source-foundation sha256 {fc}\n"
+            f"target-foundation sha256 {fx}\n"
+            f"source-table sha256 {hc}\n"
+            f"target-table sha256 {hx}\n"
+            "epsilon 1e-9\n"
+            "shift expr-map x=add(x,1) inverse x=add(x,-1)\n",
+        )
+        self.assertEqual(
+            self.run_v2("adopt-shift", "ledger", "s-cx.txt", self.sign("s-cx.txt", "reality-shift-1"), KEY_SHIFT, "tc.tsv", "tx.tsv")[0],
+            9,
+        )
+        self._undermine_foundation(fx, fo, "blob")
+        (self.work / "ledger" / "blobs" / hx).write_bytes(b"corrupted-blob-bytes\n")
+        _write(self.work / "pq-c.txt", f"reality 2\nprobe-query\nfoundation sha256 {fc}\nprobe expr all_le 10 x\n")
+        rc, out = self.run_v2("check-probe", "ledger", "pq-c.txt")
+        self.assertEqual(rc, 6, out)
+        self.assertIn("outcome=LEDGER-UNREADABLE", out)
+        self.assertIn("condition=blob-unreadable", out)
+
 if __name__ == "__main__":
     unittest.main()

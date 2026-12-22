@@ -1394,6 +1394,9 @@ class Graph(NamedTuple):
     def under(self, tables: tuple[str, ...]) -> set[str]:
         return self.above({fid for table in tables for fid in self.tags.get(table, [])})
 
+    def is_undermined(self, fid: str) -> bool:
+        return any(anc in self.undermined for anc in self.above({fid}))
+
 
 def _adopted(ledger: Path, log, text: str) -> bool:
     return any(e["kind"] == "adoption" and e["measure"] == text and signed(ledger, e["adopter"], text, e["signature"])
@@ -1412,10 +1415,14 @@ def _store_blob(ledger: Path, digest: str, data: bytes) -> None:
             return
         fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", dir=str(blobs))
         try:
-            os.write(fd, data)
-            os.fsync(fd)
-        finally:
+            f = os.fdopen(fd, "wb")
+        except Exception:
             os.close(fd)
+            raise
+        with f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp_name, path)
         tmp_name = None
         dir_fd = os.open(str(blobs), os.O_RDONLY)
@@ -1682,8 +1689,7 @@ def impact(ledger: Path, fid: str) -> str:
             m = form(e["measure"].encode())
             if fid in graph.under(m.tables) and signed(ledger, e["adopter"], m.text, e["signature"]):
                 measures.append(ident(m.text))
-    ancestors = graph.above({fid})
-    fallen = any(anc in graph.undermined for anc in ancestors)
+    fallen = graph.is_undermined(fid)
     lines = [state(outcome="IMPACT", foundation=fid, undermined="yes" if fallen else "no",
                    foundations=len(above), measures=len(measures))]
     lines += [state(outcome="DEPENDS", foundation=f) for f in above]
@@ -1766,6 +1772,16 @@ def adopt_shift(
     return state(outcome="ADOPTED", shift=sid, **{"adoption-line": line})
 
 
+def _prune_undermined_shifts(graph: Graph, engines: dict[str, object]) -> None:
+    if not graph.undermined:
+        return
+    dead = {fid for fid in graph.parents if graph.is_undermined(fid)}
+    for eng in engines.values():
+        shifts = eng._shifts  # type: ignore[attr-defined]
+        for key in [k for k in shifts if k[0] in dead or k[1] in dead]:
+            del shifts[key]
+
+
 @_guard
 def check_probe(ledger: Path, raw_query: bytes) -> str:
     """Permissionless multi-hop probe evaluation across the ledger's live verified shift graph (Rule F12)."""
@@ -1774,8 +1790,9 @@ def check_probe(ledger: Path, raw_query: bytes) -> str:
     graph, engines, _ = _replay_ledger(ledger, log)
     if q.foundation not in graph.parents:
         raise Refusal(outcome="REFUSED", rule="F9", condition="foundation-not-adopted", foundation=q.foundation)
-    if q.foundation in graph.undermined:
+    if graph.is_undermined(q.foundation):
         return state(outcome="UNDERMINED", foundation=q.foundation)
+    _prune_undermined_shifts(graph, engines)
 
     alpha_key = q.alpha
     if (
