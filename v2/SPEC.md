@@ -1,6 +1,6 @@
 Reality v2: Frame-Transform-Invariant Checker and Custody Ledger
 
-Reality v2 (`v2/reality_v2.py`, 1,999 lines) is a standalone closed-vocabulary
+Reality v2 (`v2/reality_v2.py`, 2,021 lines) is a standalone closed-vocabulary
 checker (v1 files archived under tag `v1-archive`; the 8 data tables v2
 uses live under `v2/tables/`). It keeps the v1 rule numbers F1 to F10 for
 measures, foundations, tags, and witness undermines, and enforces Rules F11
@@ -87,7 +87,8 @@ What v2 still does not claim (explicit trust boundaries):
   the timestamp or a strictly monotone consecutive clock. `HasOpenFuture` on
   microstate refuses a trace with no recurrent state, and refuses to certify
   `HasOpenFuture == False` when an embedded branching witness is backed only by
-  a non-recurrent hidden value. A one-row stutter such as
+  a non-recurrent hidden value (the guard is scoped to hidden-value
+  recurrence, not full-microstate recurrence). A one-row stutter such as
   `env_hid = [0, 1, 2, ..., 10, 3]` or `[0, 1, 2, 3, 0]` therefore cannot
   manufacture determinism on an otherwise non-recurrent trace.
 - Statistics: `prob_domain._welch_p_value` computes an exact two-sided
@@ -95,11 +96,15 @@ What v2 still does not claim (explicit trust boundaries):
   Lentz). Paired binary outcomes use exact McNemar (`dist-paired-beats`) in
   log-space, so discordant `n >= 1024` returns a finite p-value in `[0, 1]`.
   `DistEngine.compare_models_at` under `SamplingNoiseProjOp` uses Wasserstein-1
-  against a two-sample band `z_{alpha/2} * sd_obs * sqrt(1/n_obs + 1/n_cand) + epsilon`.
-  The observed scale sets the width, so an under-sampled true generator is not
-  rejected for candidate sampling error, while a bimodal mismatch still fails.
+  with a deterministic two-sample permutation test: exact enumeration when
+  `C(n_obs + n_cand, n_obs)` is tiny, otherwise a fixed-seed Monte Carlo
+  permutation sample. Gaps within `epsilon` pass; otherwise the candidate is
+  rejected only when the permutation p-value is `<= alpha`. Under-sampled true
+  generators stay underdetermined, while a well-sampled bimodal mismatch fails.
   `_two_sided_z_crit` requires `alpha` in `[1e-15, 0.5)` to avoid IEEE-754
   float64 precision collapse against `1.0`.
+  `PairedStatisticallyBeats` row-order alignment is caller-enforced and
+  unchecked by W_1.
 - Hash-chain writer attacks: the unkeyed local `ledger/log` chain does not
   stop an attacker with write access from truncating the tail or deleting a
   line and recomputing `prev_hash` / `entry_hash`. Preventing those attacks
@@ -116,7 +121,7 @@ What v2 still does not claim (explicit trust boundaries):
 
 2. The three morphisms (kernel.py)
 
-All five tested domains share one GraphKernel (`v2/kernel.py`, 508 lines):
+All five tested domains share one GraphKernel (`v2/kernel.py`, 518 lines):
 
 1. InvertibleShift (A <-> B)
    Bidirectional map with explicit forward and inverse ops. Before registration
@@ -355,13 +360,13 @@ Dedicated OpenSSH signing namespaces:
 
 6. Trusted surface and line counts
 
-- `v2/reality_v2.py`: 1,999 lines
-- `v2/kernel.py`: 508 lines
+- `v2/reality_v2.py`: 2,021 lines
+- `v2/kernel.py`: 518 lines
 - `v2/frames.py`: 549 lines
-- `v2/domain_agent_observer.py`: 535 lines
-- `v2/domain_ai_eval.py`: 420 lines
+- `v2/domain_agent_observer.py`: 531 lines
+- `v2/domain_ai_eval.py`: 429 lines
 - `v2/expr_domain.py`: 469 lines
-- `v2/prob_domain.py`: 755 lines
+- `v2/prob_domain.py`: 801 lines
 - Runtime dependencies: Python 3.10+ standard library + OpenSSH `ssh-keygen`.
 - `v2/reality_v2.py` replays blobs on every read; memoization is deferred so
   replay stays stateless and directly auditable.

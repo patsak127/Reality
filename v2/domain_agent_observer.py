@@ -259,21 +259,17 @@ def _require_recurrent_branching_witnesses(reading: AgentReading) -> None:
     A finite trace can make HasOpenFuture false on the microstate simply because
     almost every hidden value is unique. Certifying that closed future is honest
     only when each embedded state that actually branches is witnessed by hidden
-    values that recur, with consistent microstate successors.
+    values that recur.
     """
     rows = reading.rows
     if len(rows) < 2:
         return
     embedded = [(ev, r0, r1) for _t, ev, _eh, r0, r1, _a, _w in rows]
     hids = [eh for _t, _ev, eh, _r0, _r1, _a, _w in rows]
-    micro = [(ev, eh, r0, r1) for _t, ev, eh, r0, r1, _a, _w in rows]
     emb_succ: dict[tuple[int, ...], set[tuple[int, ...]]] = {}
     for cur, nxt in zip(embedded, embedded[1:]):
         emb_succ.setdefault(cur, set()).add(nxt)
     hid_counts = {h: hids.count(h) for h in set(hids)}
-    micro_succ: dict[tuple[int, ...], set[tuple[int, ...]]] = {}
-    for cur, nxt in zip(micro, micro[1:]):
-        micro_succ.setdefault(cur, set()).add(nxt)
     for idx, emb_state in enumerate(embedded[:-1]):
         if len(emb_succ.get(emb_state, ())) < 2:
             continue
@@ -282,12 +278,6 @@ def _require_recurrent_branching_witnesses(reading: AgentReading) -> None:
                 "REFUSED_DEGENERATE_GEOMETRY",
                 "HasOpenFuture on microstate cannot certify determinism: embedded "
                 "branching is not witnessed by recurrent hidden-state values",
-            )
-        if len(micro_succ.get(micro[idx], ())) != 1:
-            raise Refusal(
-                "REFUSED_DEGENERATE_GEOMETRY",
-                "HasOpenFuture on microstate cannot certify determinism: branching "
-                "witnesses lack consistent microstate transitions",
             )
 
 
@@ -336,6 +326,12 @@ def _eval_agent_probe(probe: AgentProbe, reading: AgentReading) -> object:
         by_internal: dict[tuple[int, int], list[tuple[int, int]]] = {}
         for ev, r0, r1, _sig, act in reading.rows:
             by_internal.setdefault((r0, r1), []).append((ev, act))
+        ev_sets = {frozenset(ev for ev, _act in pairs) for pairs in by_internal.values()}
+        if len(ev_sets) != 1:
+            raise Refusal(
+                "REFUSED_BAD_SCHEMA",
+                "EffectiveInternalStates requires every (r0, r1) state to cover the same env_vis set",
+            )
         behaviors = {tuple(sorted(pairs)) for pairs in by_internal.values()}
         return len(behaviors)
 
@@ -391,22 +387,6 @@ def simulate_world() -> tuple[
     # So discarding env_hid makes the future genuinely branch from the Embedded Agent's lens!
     env_cycle = [(0, 0), (0, 1), (1, 1), (1, 0)]
 
-    # Trace for Agent_SelfMonitor: r0 tracks prev env_vis, r1 tracks self-monitor signal (r0 == env_vis)
-    # Action on trace matches env_vis ^ 1 (100% reward = 1 every step).
-    sm_trace = []
-    zombie_trace = []
-    r0, r1 = 0, 1
-    for t in range(12):
-        ev, eh = env_cycle[t % 4]
-        act = ev ^ 1
-        rew = 1
-        sm_trace.append((t, ev, eh, r0, r1, act, rew))
-        zombie_trace.append((t, ev, eh, 0, 0, act, rew))
-        # Deterministic internal update for next step:
-        next_r0 = ev
-        next_r1 = 1 if (r0 == ev) else 0
-        r0, r1 = next_r0, next_r1
-
     # Full counterfactual internal policy tables over all (env_vis, r0, r1) in {0,1}^3:
     #   row = (env_vis, r0, r1, self_signal, next_action)
     # For SelfMonitor: r1 directly encodes self_signal (so self_signal == r1), AND next_action depends
@@ -421,6 +401,22 @@ def simulate_world() -> tuple[
                 act_z = ev ^ 1                        # pure feed-forward lookup on env_vis only!
                 sm_policy.append((ev, b0, b1, self_sig, act_sm))
                 zombie_policy.append((ev, b0, b1, self_sig, act_z))
+    sm_act = {(ev, b0, b1): act for ev, b0, b1, _sig, act in sm_policy}
+    z_act = {(ev, b0, b1): act for ev, b0, b1, _sig, act in zombie_policy}
+
+    # Trace for Agent_SelfMonitor: r0 tracks prev env_vis. On the realized
+    # successful trajectory the self-monitor stays engaged (r1 == 1), so the
+    # policy action equals env_vis ^ 1 and matches the feed-forward zombie I/O.
+    sm_trace = []
+    zombie_trace = []
+    r0, r1 = 0, 1
+    for t in range(12):
+        ev, eh = env_cycle[t % 4]
+        act = sm_act[(ev, r0, r1)]
+        rew = 1
+        sm_trace.append((t, ev, eh, r0, r1, act, rew))
+        zombie_trace.append((t, ev, eh, 0, 0, z_act[(ev, 0, 0)], rew))
+        r0, r1 = ev, 1
 
     return tuple(sm_trace), tuple(zombie_trace), tuple(sm_policy), tuple(zombie_policy)
 

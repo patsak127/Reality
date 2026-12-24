@@ -61,7 +61,11 @@ def solve_ground_truth(task: ArithTask) -> int:
 
 @dataclass(frozen=True)
 class NoOpPerturbation:
-    """Injects an irrelevant numeric distractor (like Apple's GSM-Symbolic-NoOp clause)."""
+    """Synthetic ArithTask rewrite that attaches an unused numeric field.
+
+    This is a closed stand-in for a NoOp-style distractor. It does not parse,
+    rewrite, or certify the provenance of benchmark TSV scores.
+    """
     name: str
     distractor_offset: int
 
@@ -82,7 +86,10 @@ class NoOpPerturbation:
 def verify_task_equivalence(
     tasks: tuple[ArithTask, ...], pert: NoOpPerturbation
 ) -> None:
-    """Verify (1) structural round-trip strip(apply(q)) == q AND (2) exact answer invariance A(g(q)) == A(q)."""
+    """Check synthetic ArithTask instances only: strip(apply(q)) == q and A(g(q)) == A(q).
+
+    This does not verify that two evaluation TSVs measured semantically equivalent items.
+    """
     if not tasks:
         raise Refusal("REFUSED_BAD_SCHEMA", "task equivalence requires non-empty task suite")
     for q in tasks:
@@ -220,6 +227,8 @@ def _eval_probe(probe: EvalProbe, reading: EvalReading) -> bool:
     if isinstance(probe, ShareClearsBar):
         if not probe.entities or not _is_num(probe.bar) or not (_is_num(probe.min_fraction) and 0.0 < probe.min_fraction <= 1.0):
             raise Refusal("REFUSED_BAD_SCHEMA", "invalid ShareClearsBar parameters")
+        if len(set(probe.entities)) != len(probe.entities):
+            raise Refusal("REFUSED_BAD_SCHEMA", "ShareClearsBar requires unique entities")
         hits = sum(1 for e in probe.entities if reading.score(e) >= probe.bar - eps)
         return (hits / len(probe.entities)) >= probe.min_fraction
 

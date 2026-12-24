@@ -144,6 +144,38 @@ class NonPhysicsAdversarialTest(unittest.TestCase):
             eng.run_local(D2.DedicatedSlotTracksSignal(slot=True), "F1")  # type: ignore[arg-type]
         self.assertEqual(cm2.exception.code, "REFUSED_BAD_SCHEMA")
 
+    def test_share_clears_bar_refuses_duplicate_entities(self) -> None:
+        eng = D1.EvalFrameEngine()
+        fr = D1.EvalFrame("Bench", ("low", "hi"), "pct", epsilon=0.5)
+        eng.register_frame(fr)
+        eng.add_reading(D1.EvalReading(fr, {"low": 10.0, "hi": 90.0}))
+        self.assertIs(eng.run_local(D1.ShareClearsBar(("low", "hi"), 50.0, 0.75), "Bench"), False)
+        with self.assertRaises(Refusal) as ctx:
+            eng.run_local(D1.ShareClearsBar(("low", "hi", "hi", "hi"), 50.0, 0.75), "Bench")
+        self.assertEqual(ctx.exception.code, "REFUSED_BAD_SCHEMA")
+
+    def test_simulate_world_trace_matches_policy(self) -> None:
+        sm_trace, zombie_trace, sm_policy, zombie_policy = D2.simulate_world()
+        sm_act = {(ev, r0, r1): act for ev, r0, r1, _sig, act in sm_policy}
+        z_act = {(ev, r0, r1): act for ev, r0, r1, _sig, act in zombie_policy}
+        for _t, ev, _eh, r0, r1, act, _rew in sm_trace:
+            self.assertEqual(act, sm_act[(ev, r0, r1)])
+        for _t, ev, _eh, r0, r1, act, _rew in zombie_trace:
+            self.assertEqual(act, z_act[(ev, r0, r1)])
+        sm_io = tuple((t, ev, act, rew) for t, ev, _eh, _r0, _r1, act, rew in sm_trace)
+        z_io = tuple((t, ev, act, rew) for t, ev, _eh, _r0, _r1, act, rew in zombie_trace)
+        self.assertEqual(sm_io, z_io)
+
+    def test_effective_internal_states_refuses_mismatched_ev_sets(self) -> None:
+        fr = D2.AgentFrame("Pol", "internal_policy")
+        reading = D2.AgentReading(fr, (
+            (0, 0, 0, 0, 1),
+            (1, 1, 1, 1, 0),
+        ))
+        with self.assertRaises(Refusal) as ctx:
+            D2._eval_agent_probe(D2.EffectiveInternalStates(), reading)
+        self.assertEqual(ctx.exception.code, "REFUSED_BAD_SCHEMA")
+
 
 if __name__ == "__main__":
     unittest.main()
