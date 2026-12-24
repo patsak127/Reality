@@ -632,7 +632,12 @@ def parse_model_comparison(raw: bytes) -> ModelComparison:
     if lines[1] != "model-comparison":
         raise Refusal(outcome="REFUSED", rule="F12", condition="not-a-model-comparison-line", line=2)
     obs_t = _hash_line(lines, 3, "observed-table", "F12", "not-an-observed-table-line")
-    eps, _eps_unused = _parse_eps_line(lines[3], "F12", 4)
+    m_eps = re.fullmatch(f"epsilon ({NUM_RE})", lines[3])
+    if m_eps is None:
+        raise Refusal(outcome="REFUSED", rule="F12", condition="bad-epsilon", line=4)
+    eps = _parse_float(m_eps.group(1), "F12", 4, "bad-epsilon")
+    if eps <= 0.0:
+        raise Refusal(outcome="REFUSED", rule="F12", condition="bad-epsilon", line=4)
     alpha = 0.05
     proj_at = 4
     if lines[4].startswith("alpha "):
@@ -1363,10 +1368,10 @@ def _check(ledger: Path, raw: bytes, *tables: Path) -> tuple[str, str | None]:
     m = form(raw)
     mid = ident(m.text)
     result, tokens, line, log = _verdict(ledger, m, tables)
+    graph = _graph(ledger, log)
     if result is None:
         return state(outcome="NOT-CHECKED", measure=mid, **{"adoption-line": line}, **tokens), None
     kind, numbers = result
-    graph = _graph(ledger, log)
     fallen = [f for f in graph.undermined if f in graph.under(m.tables)]
     if fallen:
         kind = "HOLDS-UNDERMINED" if kind == "HOLDS" else kind

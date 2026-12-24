@@ -373,8 +373,8 @@ class AdversarialHardeningTest(unittest.TestCase):
             self.assertAlmostEqual(PR._student_t_two_tailed_p(tcrit, float(df)), 0.05, places=3)
 
     def test_wasserstein_rejects_bimodal_against_tight(self) -> None:
-        tight = (49.0, 49.5, 50.0, 50.5, 51.0)
-        bimodal = (0.0, 0.0, 50.0, 100.0, 100.0)
+        tight = (49.0, 49.5, 50.0, 50.5, 51.0) * 4
+        bimodal = (0.0, 0.0, 50.0, 100.0, 100.0) * 4
         self.assertAlmostEqual(PR._wasserstein_1d(bimodal, tight), 39.4, places=9)
         eng = PR.DistEngine()
         f_obs = PR.DistFrame("Obs", "samples", ("Score",), "pts", epsilon=1e-6, alpha=0.05)
@@ -625,8 +625,8 @@ class AdversarialHardeningTest(unittest.TestCase):
         self.assertEqual(verdict.kind, "UNDERDETERMINED")
         self.assertEqual(set(verdict.fields["passing_models"]), {"True_A", "True_B"})
 
-        tight = (49.0, 49.5, 50.0, 50.5, 51.0)
-        bimodal = (0.0, 0.0, 50.0, 100.0, 100.0)
+        tight = (49.0, 49.5, 50.0, 50.5, 51.0) * 4
+        bimodal = (0.0, 0.0, 50.0, 100.0, 100.0) * 4
         eng_b = PR.DistEngine()
         fo = PR.DistFrame("ObsB", "samples", ("Score",), "pts", epsilon=1e-6, alpha=0.05)
         ft = PR.DistFrame("Tight", "samples", ("Score",), "pts", epsilon=1e-6, alpha=0.05)
@@ -1054,6 +1054,39 @@ class AdversarialHardeningTest(unittest.TestCase):
         self.assertEqual(rc, 6, out)
         self.assertIn("outcome=LEDGER-UNREADABLE", out)
         self.assertIn("condition=blob-unreadable", out)
+
+    def test_parse_model_comparison_refuses_second_epsilon(self) -> None:
+        raw = (
+            f"reality 2\nmodel-comparison\nobserved-table sha256 {'a' * 64}\n"
+            "epsilon 0.5 0.6\nprojection external-io discards x\n"
+            f"candidate-table sha256 {'b' * 64}\n"
+        ).encode("ascii")
+        with self.assertRaises(R.Refusal) as ctx:
+            R.parse_model_comparison(raw)
+        self.assertEqual(ctx.exception.slots["condition"], "bad-epsilon")
+        self.assertEqual(ctx.exception.slots["line"], 4)
+
+    def test_check_replays_ledger_when_referenced_files_are_missing(self) -> None:
+        _write(self.work / "t.tsv", "id\tc\n1\tx\n")
+        h = _sha256(self.work / "t.tsv")
+        fid = self._adopt_foundation("f.txt", "reality 1\nfoundation check-missing\n")
+        self._tag("tg.txt", h, fid)
+        _write(
+            self.work / "q.txt",
+            f"reality 1\nquestion share-at-least\ntable sha256 {h}\npredicate column-equals c x\nat-least 1 of 1\n",
+        )
+        self.assertEqual(self.run_v2("propose", "ledger", "q.txt", "t.tsv")[0], 8)
+        self.assertEqual(self.run_v2("adopt", "ledger", "q.txt", self.sign("q.txt", "reality-adopt-1"), KEY_ADOPT, "t.tsv")[0], 9)
+        rc_ok, out_ok = self.run_v2("check", "ledger", "q.txt", "missing.tsv")
+        self.assertEqual(rc_ok, 2, out_ok)
+        self.assertIn("outcome=NOT-CHECKED", out_ok)
+        self._undermine_foundation(fid, self._adopt_foundation("fo.txt", "reality 1\nfoundation check-other\n"), "miss")
+        blob = next((self.work / "ledger" / "blobs").iterdir())
+        blob.unlink()
+        rc_bad, out_bad = self.run_v2("check", "ledger", "q.txt", "missing.tsv")
+        self.assertEqual(rc_bad, 6, out_bad)
+        self.assertIn("outcome=LEDGER-UNREADABLE", out_bad)
+        self.assertIn("condition=blob-unreadable", out_bad)
 
 if __name__ == "__main__":
     unittest.main()

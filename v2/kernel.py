@@ -452,6 +452,11 @@ class GraphKernel:
                         pr = self._apply_proj(proj.op, base_r, self._frames[tgt])
                         if self._diff(pr, self._readings[tgt]) <= self._frames[tgt].epsilon:
                             pair = (proj.name, tgt, self._readings[tgt])
+                        else:
+                            raise Refusal(
+                                "REFUSED_READING_MISMATCH",
+                                f"projection '{proj.name}' disagrees with registered reading in '{tgt}'",
+                            )
                     except Refusal as r:
                         if r.code != "REFUSED_UNSUPPORTED_OP":
                             raise
@@ -460,6 +465,11 @@ class GraphKernel:
                         pr = self._apply_proj(proj.op, self._readings[src], base_r.frame)
                         if self._diff(pr, base_r) <= base_r.frame.epsilon:
                             pair = (f"{proj.name}^-1(lift)", src, self._readings[src])
+                        else:
+                            raise Refusal(
+                                "REFUSED_READING_MISMATCH",
+                                f"projection '{proj.name}' disagrees with registered reading in '{start_frame}'",
+                            )
                     except Refusal as r:
                         if r.code != "REFUSED_UNSUPPORTED_OP":
                             raise

@@ -312,6 +312,19 @@ class AdversarialFramesTest(unittest.TestCase):
             eng.compare_models_at("Sky", ())
         self.assertEqual(ctx2.exception.code, "REFUSED_BAD_SCHEMA")
 
+    def test_22b_evaluate_probe_refuses_mismatched_projection(self) -> None:
+        eng = FrameEngine()
+        f_sky = Frame("Sky", "sky", ("Earth",), ("deg",), epsilon=0.1, channels=("lon_Earth",))
+        f_m = _kin_frame("M")
+        eng.register_frame(f_sky)
+        eng.register_frame(f_m)
+        eng.add_reading(Reading(f_sky, (0.0, 1.0, 2.0), {"lon_Earth": (10.0, 10.0, 10.0)}))
+        eng.add_reading(_sample_kin_reading(f_m, earth_x=1.0))
+        eng.register_projection(LossyProjection("P", "M", "Sky", SkyAnglesOp("Sun", ("Earth",)), discards=("r",)))
+        with self.assertRaises(Refusal) as ctx:
+            eng.evaluate_probe(PairwiseDistance("Sun", "Earth"), "M")
+        self.assertEqual(ctx.exception.code, "REFUSED_READING_MISMATCH")
+
     def test_23_ce7_refuses_asymmetric_epsilon_broken_inverse(self) -> None:
         eng = FrameEngine()
         f_coarse = Frame("Coarse", "kinematic", ("Sun", "Earth"), ("AU", "AU/day"), epsilon=10.0)

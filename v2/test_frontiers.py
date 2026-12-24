@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import math
+import random
 import unittest
 
 import expr_domain as EX
@@ -182,6 +184,38 @@ class FrontierAdversarialTest(unittest.TestCase):
         with self.assertRaises(Refusal) as ctx3:
             pe2.compare_models_at("Obs2", ("M2",))
         self.assertEqual(ctx3.exception.code, "REFUSED_DEGENERATE_GEOMETRY")
+
+    def test_11_wasserstein_equal_n_refuses_nonfinite_distance(self) -> None:
+        with self.assertRaises(Refusal) as ctx:
+            PR._wasserstein_1d((-1e308, -1e308), (1e308, 1e308))
+        self.assertEqual(ctx.exception.code, "REFUSED_DEGENERATE_GEOMETRY")
+
+    def test_12_w1_permutation_null_rejection_respects_alpha(self) -> None:
+        rng = random.Random(7)
+
+        def t3(r: random.Random) -> float:
+            z = r.gauss(0.0, 1.0)
+            chi = sum(r.gauss(0.0, 1.0) ** 2 for _ in range(3))
+            return z / math.sqrt(chi / 3.0)
+
+        def reject_rate(sampler, trials: int = 240, n: int = 24, alpha: float = 0.05) -> float:
+            rejected = 0
+            for _ in range(trials):
+                a = tuple(sampler(rng) for _ in range(n))
+                b = tuple(sampler(rng) for _ in range(n))
+                if PR._w1_two_sample_p_value(a, b) <= alpha:
+                    rejected += 1
+            return rejected / trials
+
+        self.assertLessEqual(reject_rate(lambda r: r.gauss(0.0, 1.0)), 0.08)
+        self.assertLessEqual(reject_rate(lambda r: r.expovariate(1.0)), 0.08)
+        self.assertLessEqual(reject_rate(t3), 0.08)
+        p_same = PR._w1_two_sample_p_value((0.0, 1.0, 2.0, 3.0), (0.0, 1.0, 2.0, 3.0))
+        self.assertEqual(p_same, 1.0)
+        self.assertEqual(
+            PR._w1_two_sample_p_value((0.0, 1.0, 2.0), (3.0, 4.0, 5.0)),
+            PR._w1_two_sample_p_value((0.0, 1.0, 2.0), (3.0, 4.0, 5.0)),
+        )
 
 
 if __name__ == "__main__":

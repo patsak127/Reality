@@ -14,7 +14,7 @@ Demonstrated on TWO brand-new domains with ZERO domain-specific engine code:
      - Single-neuron probe `h0` -> FRAME_ARTIFACT (basis-dependent coordinate illusion)
      - Concept dot-product `w0*h0 + w1*h1` & L2 norm `sqrt(h0^2 + h1^2)` -> INVARIANT_UNDER({Std, Rot})
   2. Three-Scale Thermodynamics (Celsius <-> Kelvin <-> Fahrenheit, 3-cycle verified):
-     - Ratio `T_hot / T_cold` and freezing-zero check `T_cold <= 0` -> FRAME_ARTIFACT
+     - Ratio `T_hot / T_mid` and freezing-zero check `T_cold <= 0` -> FRAME_ARTIFACT
      - Affine ratio `(T_hot - T_mid) / (T_mid - T_cold)` -> INVARIANT_UNDER({Celsius, Kelvin, Fahrenheit})
 """
 
@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Union
 
-from kernel import GraphKernel, Refusal, Verdict, _check_token, _is_num
+from kernel import GraphKernel, Refusal, _check_token, _is_num
 
 MAX_AST_DEPTH = 16
 MAX_AST_NODES = 128

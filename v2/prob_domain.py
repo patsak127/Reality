@@ -6,8 +6,9 @@ deterministic point vectors to raw empirical sample distributions (zero external
 
   - Readings store raw finite numeric samples (x_1, ..., x_n), never handwaved summary stats.
   - Distance between distributions uses exact 1D Wasserstein-1 (earth mover's) distance W_1,
-    and model comparison against noisy observations accounts for exact sampling uncertainty
-    (z_{alpha/2} * two-sample SE + epsilon) — so underpowered samples honestly return UNDERDETERMINED!
+    and model comparison against noisy observations uses a deterministic two-sample
+    permutation test on W_1 (exact enumeration for tiny n, fixed-seed Monte Carlo otherwise)
+    so underpowered samples honestly return UNDERDETERMINED!
   - Taking the arithmetic mean is exposed as an explicit LossyProjection (discards variance & tails).
 
 Four empirical proofs built directly on kernel.GraphKernel:
@@ -25,7 +26,9 @@ Four empirical proofs built directly on kernel.GraphKernel:
 
 from __future__ import annotations
 
+import itertools
 import math
+import random
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, Union
@@ -90,7 +93,10 @@ def _wasserstein_1d(a: tuple[float, ...], b: tuple[float, ...]) -> float:
     sa, sb = sorted(a), sorted(b)
     na, nb = len(sa), len(sb)
     if na == nb:
-        return sum(abs(x - y) for x, y in zip(sa, sb)) / na
+        total = sum(abs(x - y) for x, y in zip(sa, sb)) / na
+        if not math.isfinite(total):
+            raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite Wasserstein-1 distance")
+        return total
     # Exact integral of |F_a(x) - F_b(x)| dx over merged sorted support
     pts = sorted(set(sa) | set(sb))
     if len(pts) <= 1:
@@ -277,6 +283,44 @@ def _mcnemar_exact_p_value(a: tuple[float, ...], b: tuple[float, ...]) -> float:
     return min(1.0, max(0.0, p))
 
 
+_W1_PERM_SEED = 20261224
+_W1_PERM_MC = 999
+_W1_PERM_EXACT_MAX = 4096
+
+
+def _w1_two_sample_p_value(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    """Deterministic two-sample permutation p-value for W_1.
+
+    Enumerates every label assignment when C(n+m, n) is tiny; otherwise draws
+    a fixed-seed Monte Carlo sample of permutations. The observed labeling is
+    included, so identical samples return p = 1.
+    """
+    observed = _wasserstein_1d(a, b)
+    pooled = list(a) + list(b)
+    n, total = len(a), len(pooled)
+    n_comb = math.comb(total, n)
+    if n_comb <= _W1_PERM_EXACT_MAX:
+        ge = 0
+        for idx in itertools.combinations(range(total), n):
+            chosen = set(idx)
+            sa = tuple(pooled[i] for i in idx)
+            sb = tuple(pooled[i] for i in range(total) if i not in chosen)
+            if _wasserstein_1d(sa, sb) >= observed:
+                ge += 1
+        p = ge / n_comb
+    else:
+        rng = random.Random(_W1_PERM_SEED)
+        ge = 1
+        for _ in range(_W1_PERM_MC):
+            rng.shuffle(pooled)
+            if _wasserstein_1d(tuple(pooled[:n]), tuple(pooled[n:])) >= observed:
+                ge += 1
+        p = ge / (_W1_PERM_MC + 1)
+    if not math.isfinite(p):
+        raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite Wasserstein-1 permutation p-value")
+    return min(1.0, max(0.0, p))
+
+
 # ---------------------------------------------------------------------------
 # 2. Typed Distributional Frames, Raw-Sample Readings, Morphisms & Probes
 # ---------------------------------------------------------------------------
@@ -422,7 +466,13 @@ class MeanBeats:
 
 @dataclass(frozen=True)
 class MedianBeats:
-    """Quantile/median ordering (invariant under ALL strictly increasing invertible scale shifts!)."""
+    """Interpolated `_quantile(..., 0.5)` ordering.
+
+    For odd n this is the middle order statistic and is invariant under strictly
+    increasing maps. For even n the two central samples are averaged, which need
+    not commute with nonlinear maps such as log, and the unscaled epsilon
+    comparison can also flip close pairs.
+    """
     winner: str
     loser: str
 
@@ -577,7 +627,7 @@ class DistEngine(GraphKernel):
         return _dist_diff(a, b)
 
     def compare_models_at(self, observed_frame: str, candidate_models: tuple[str, ...]) -> Verdict:
-        """Override only for SamplingNoiseProjOp: accounts for exact z_{alpha/2} * SE sampling uncertainty!"""
+        """Override only for SamplingNoiseProjOp: two-sample W_1 permutation test at alpha."""
         if observed_frame not in self._readings:
             raise Refusal("REFUSED_UNKNOWN_FRAME", f"no reading in observed frame '{observed_frame}'")
         if not isinstance(candidate_models, (tuple, list)) or not candidate_models:
@@ -589,7 +639,6 @@ class DistEngine(GraphKernel):
         if obs.frame.kind == "mean_summary":
             return super().compare_models_at(observed_frame, candidate_models)
 
-        z_crit = _two_sided_z_crit(obs.frame.alpha)
         passing, residuals = [], {}
         for model in candidate_models:
             if (model, observed_frame) not in self._projections:
@@ -598,25 +647,22 @@ class DistEngine(GraphKernel):
                 raise Refusal("REFUSED_UNKNOWN_FRAME", f"no reading in '{model}'")
             proj = self._projections[(model, observed_frame)]
             pred = self._apply_proj(proj.op, self._readings[model], obs.frame)
-            # Distribution-sensitive residual: exact 1D Wasserstein vs a two-sample
-            # sampling band. Observed scale sets the width; both n_obs and n_cand
-            # enter the SE. Candidate spread cannot inflate the band, so a bimodal
-            # mismatch is still rejected even at equal means.
-            worst_excess = 0.0
+            # Practical tolerance first: gaps within epsilon pass. Otherwise a
+            # two-sample permutation test on W_1 decides whether the candidate
+            # is distinguishable from the observed sample at the frame alpha.
+            worst_gap = 0.0
+            rejected = False
             for ent in obs.frame.entities:
                 osamp, psamp = obs.samples(ent), pred.samples(ent)
                 gap = _wasserstein_1d(psamp, osamp)
-                n_obs, n_cand = len(osamp), len(psamp)
-                sd_obs = _se(osamp) * math.sqrt(n_obs)
-                se_two = sd_obs * math.sqrt((1.0 / n_obs) + (1.0 / n_cand))
-                band = z_crit * se_two + obs.frame.epsilon
-                if not (math.isfinite(gap) and math.isfinite(band) and math.isfinite(se_two)):
-                    raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite band in compare_models_at")
-                excess = max(0.0, gap - band)
-                if excess > worst_excess:
-                    worst_excess = excess
-            residuals[model] = round(worst_excess, 6)
-            if worst_excess == 0.0:
+                if not math.isfinite(gap):
+                    raise Refusal("REFUSED_DEGENERATE_GEOMETRY", "non-finite gap in compare_models_at")
+                if gap > worst_gap:
+                    worst_gap = gap
+                if gap > obs.frame.epsilon and _w1_two_sample_p_value(psamp, osamp) <= obs.frame.alpha:
+                    rejected = True
+            residuals[model] = round(worst_gap, 6)
+            if not rejected:
                 passing.append(model)
 
         from kernel import _ENGINE_SEAL
