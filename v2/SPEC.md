@@ -7,9 +7,6 @@ measures, foundations, tags, and witness undermines, and enforces Rules F11
 (byte-verified transform proofs) and F12 (multi-hop shift graphs and multi-model
 projection comparisons).
 
-This document specifies the exact floor, morphisms, wire formats, exit codes,
-closed conditions, refusal rules, and trust boundaries of Reality v2.
-
 
 1. What v2 closes (and what it still refuses to claim)
 
@@ -19,8 +16,7 @@ closed conditions, refusal rules, and trust boundaries of Reality v2.
   or strict integers. Undeclared fields, prose tags, booleans disguised as
   numbers, non-ASCII bytes, and non-finite floats are refused at entry.
 - Unified custody for claims and foundations:
-  A `FRAME_ARTIFACT` proves that the *probe* is frame-dependent. Claims/probes
-  are first-class custody objects alongside foundations.
+  A `FRAME_ARTIFACT` proves that the *probe* is frame-dependent.
   - `verify-proof` reports `FRAME-ARTIFACT` (exit 14) for probe
     frame-dependence without altering custody state.
   - `undermine-transform` records a claim-level demotion after a live
