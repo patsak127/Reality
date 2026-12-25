@@ -12,6 +12,7 @@ Runs on one shared kernel (`v2/kernel.py`, 518 lines) with three morphisms (`Inv
 How to run it:
 
     python3 v2/demo_score_flip.py
+    python3 v2/demo_aperture_claims.py
     python3 v2/run_v2_demo.py
     python3 -m unittest discover -s v2 -t v2
 
@@ -32,6 +33,34 @@ outcome=DEPENDS measure=3a6a647699e976c26109d6118d3de8c97d5177a898e8fd5ac67edaeb
 exit=13
 $ reality_v2.py check ledger q-open.txt v2/tables/llm-gsm8k-100-open.tsv
 outcome=HOLDS measure=3a6a647699e976c26109d6118d3de8c97d5177a898e8fd5ac67edaebd02701bc adoption-line=7 matching-1=8 rows-1=21
+exit=0
+```
+
+Aperture Bench claims transcript (`v2/demo_aperture_claims.py`), encoding the held-out results from [aperture-bench](https://github.com/patsak127/aperture-bench) at commit `344a097`:
+
+```text
+$ python3 v2/demo_aperture_claims.py
+# 1. Timeout-cap flip: aperture-unbounded.tsv -> aperture-cap20m.tsv
+#   --print-timeout 0   : Neon-High 20/20 vs Carbon-High 13/20
+#   --print-timeout 20m : Neon-High 10/20 vs Carbon-High 13/20
+#   probe model-beats Neon-High Carbon-High
+$ reality_v2.py verify-proof proof.txt aperture-unbounded.tsv aperture-cap20m.tsv
+outcome=FRAME-ARTIFACT foundation=f1f208022e8c034d0f085a38d8a5cf227c96d708d633a6a81c9ffbac0d6ec825 proof=e7c9eade051f84b3731619b718f1693789e30026c60e21b24d5cd2c7e00f5fcf
+exit=14
+
+# 2. task-01 AST validator flip: task-01-grader-26d1390.tsv -> task-01-grader-87a18b9.tsv
+#   grader-26d1390: Carbon-High 1.00 vs Neon-High 0.00
+#   grader-87a18b9: Carbon-High 1.00 vs Neon-High 1.00
+#   probe model-beats Carbon-High Neon-High
+$ reality_v2.py verify-proof proof.txt task-01-grader-26d1390.tsv task-01-grader-87a18b9.tsv
+outcome=FRAME-ARTIFACT foundation=a053c9680d837efe9d4ecd76bd2d22c17a0d72f7060202e88794e3b1d88e5d68 proof=9f32e7574a8d43053470a98cc92aa78166c3dd6faa504facfe6d3a34d7364651
+exit=14
+$ reality_v2.py undermine-transform ledger proof.txt proof.txt.sig AST-NESTED-CLOSURE-BUG task-01-grader-26d1390.tsv task-01-grader-87a18b9.tsv
+outcome=VALID-LOCAL-ONLY foundation=a053c9680d837efe9d4ecd76bd2d22c17a0d72f7060202e88794e3b1d88e5d68 proof=9f32e7574a8d43053470a98cc92aa78166c3dd6faa504facfe6d3a34d7364651 undermine-line=8
+exit=19
+#   task-04 measure: Neon-High 1.00 vs Carbon-High 0.20 (tagged to grader-26d1390); combined win-share: 6/10 (Neon 5/5 + Carbon 1/5)
+$ reality_v2.py check ledger q-task-04.txt task-04.tsv
+outcome=HOLDS measure=e5ca01c8a5cdd95f17852ce0a350ca903a2755ccfd98aaa90b4b396231f634d4 adoption-line=7 matching-1=6 rows-1=10
 exit=0
 ```
 
